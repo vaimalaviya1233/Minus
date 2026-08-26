@@ -73,5 +73,5 @@ jobs:
             fi
 
             # Force push to your fork
-            git push https://x-access-token:${{ secrets.UPSTREAM_PAT }}@github.com/vaimalaviya1233/Minus.git "$branch" --force
+            git push https://x-access-token:${{ secrets.UPSTREAM_PAT }}@github.com/vaimalaviya1233/Minus "$branch" --force
           done
