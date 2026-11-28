@@ -1,3 +1,4 @@
+require "tmpdir"
 default_platform(:android)
 
 platform :android do
@@ -59,6 +60,26 @@ platform :android do
     "metadata/android/en-US/changelogs/#{version_code_from(version_tag)}.txt"
   end
 
+  # Google Play rechaza el upload completo si el "whatsnew" de CUALQUIER
+  # locale supera este límite. Chequeamos todos los locales presentes para
+  # el versionCode (en-US, es-ES, los que se agreguen), no sólo en-US.
+  CHANGELOG_CHAR_LIMIT = 500
+
+  def validate_changelog_length!(version_tag)
+    version_code = version_code_from(version_tag)
+    offenders = Dir["metadata/android/*/changelogs/#{version_code}.txt"].filter_map do |path|
+      length = File.read(path).strip.length
+      "  #{path} — #{length} chars (límite #{CHANGELOG_CHAR_LIMIT})" if length > CHANGELOG_CHAR_LIMIT
+    end
+
+    return if offenders.empty?
+
+    UI.user_error!(
+      "Changelog(s) exceden el límite de Google Play:\n#{offenders.join("\n")}\n" \
+      "Editá el/los archivo(s) para acortarlos antes de continuar."
+    )
+  end
+
   desc "Genera fastlane/metadata/.../changelogs/<versionCode>.txt desde git log entre el tag anterior y el HEAD/tag."
   desc "Usar ANTES de taggear (ver :prep_release)."
   lane :generate_changelog do |options|
@@ -108,6 +129,7 @@ platform :android do
 
     generate_changelog(version_tag: version_tag)
     txt_path = changelog_path_for(version_tag)
+    validate_changelog_length!(version_tag)
 
     UI.important(
       "Próximos pasos manuales (CRUCIAL: commit ANTES del tag):\n" \
@@ -156,25 +178,49 @@ platform :android do
     gradle(task: ":app:assembleWearRelease")
     gradle(task: ":app:assembleFossRelease")
 
+    # Standalone Wear OS APK from the :wear module — the app that runs ON the
+    # watch (com.google.android.wearable.standalone=true). Signed with the same
+    # release key as :app (shared applicationId). Its Gradle output is
+    # Minus-Watch-v<x>.apk, distinct from :app's wear-flavor Minus-WearOS-v<x>.apk,
+    # so both attach to the same Release without a filename collision.
+    gradle(task: ":wear:assembleRelease")
+
     apk_paths = Dir[
       File.expand_path("../app/build/outputs/apk/{wear,foss}/release/*.apk", __dir__)
     ].select { |path| File.exist?(path) }
+    apk_paths += Dir[
+      File.expand_path("../wear/build/outputs/apk/release/*.apk", __dir__)
+    ].select { |path| File.exist?(path) }
     UI.user_error!("No se encontraron APKs generados por Gradle") if apk_paths.empty?
 
-    # Check if release already exists to allow CI re-runs
+    repo = ENV.fetch("GITHUB_REPOSITORY", "isaacsa51/Minus")
+
+    # Create the Release if missing; otherwise refresh its assets. Either path
+    # leaves the tagged release carrying all three signed APKs, and CI re-runs
+    # stay idempotent.
+    header_url = "https://raw.githubusercontent.com/#{repo}/#{version_tag}/assets/minus-header-update.png"
+    notes_file = File.join(Dir.tmpdir, "minus-release-notes-#{version_tag}.md")
+    File.write(notes_file, <<~MD)
+      <img src="#{header_url}" width="240">
+
+      ## What's new
+
+      #{File.read(expected_txt).strip}
+
+    MD
+
     begin
       sh(
         "gh", "release", "create", version_tag, *apk_paths,
-        "--repo", ENV.fetch("GITHUB_REPOSITORY", "isaacsa51/Minus"),
+        "--repo", repo,
         "--title", "Minus #{version_tag}",
+        "--notes-file", notes_file,
         "--generate-notes"
       )
     rescue => e
-      if e.to_s.include?("already exists")
-        UI.important("Release #{version_tag} already exists on GitHub. Skipping creation.")
-      else
-        raise e
-      end
+      raise e unless e.to_s.include?("already exists")
+      UI.important("Release #{version_tag} already exists on GitHub — refreshing assets.")
+      sh("gh", "release", "upload", version_tag, *apk_paths, "--repo", repo, "--clobber")
     end
   end
 
@@ -188,6 +234,7 @@ platform :android do
     unless File.exist?(expected_txt)
       UI.user_error!("Missing #{expected_txt}. Run prep_release or generate_changelog first.")
     end
+    validate_changelog_length!(version_tag)
 
     # Build the App Bundle
     gradle(task: ":app:bundleWearRelease")

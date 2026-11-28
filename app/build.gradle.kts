@@ -106,6 +106,7 @@ android {
     productFlavors {
         create("foss") {
             dimension = "distribution"
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
         create("wear") {
             dimension = "distribution"
@@ -150,7 +151,20 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
             )
         }
+
+        create("beta") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta"
+            isMinifyEnabled = false
+            isShrinkResources = false
+            buildConfigField("Boolean", "SHOW_LOGS", "true")
+            buildConfigField("Boolean", "DEBUG_FEATURES", "false")
+        }
     }
+
+    testBuildType = "beta"
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -166,14 +180,15 @@ android {
     }
 
     applicationVariants.all {
+        val versionLabel = appVersionName + (buildType.versionNameSuffix ?: "")
         outputs.all {
             val output = this as? BaseVariantOutputImpl
             if (output != null) {
                 val flavorName = name.replaceFirstChar { it.titlecase() }
                 output.outputFileName = if (flavorName.contains("wear", ignoreCase = true)) {
-                    "Minus-WearOS-v$appVersionName.apk"
+                    "Minus-WearOS-v$versionLabel.apk"
                 } else {
-                    "Minus-v$appVersionName.apk"
+                    "Minus-v$versionLabel.apk"
                 }
             }
         }
@@ -183,9 +198,13 @@ android {
         getByName("main") {
             kotlin.srcDir(layout.buildDirectory.dir("generated/source/changelog"))
         }
+        getByName("androidTest") {
+            assets.srcDir(files("$projectDir/schemas"))
+        }
     }
 
     packaging {
+        jniLibs.useLegacyPackaging = true
         resources.excludes += "/META-INF/AL2.0"
         resources.excludes += "/META-INF/LGPL2.1"
         resources.excludes += "/META-INF/LICENSE.md"
@@ -209,8 +228,48 @@ tasks.named("preBuild").configure {
     dependsOn(generateChangelogKotlin)
 }
 
+val adbExecutable: String = run {
+    val sdkDir = Properties()
+        .apply {
+            rootProject.file("local.properties")
+                .takeIf { it.exists() }
+                ?.inputStream()
+                ?.use { load(it) }
+        }.getProperty("sdk.dir")
+        ?: System.getenv("ANDROID_HOME")
+        ?: System.getenv("ANDROID_SDK_ROOT")
+    val binary = if (System.getProperty("os.name").startsWith("Windows")) "adb.exe" else "adb"
+    sdkDir?.let { File(it, "platform-tools/$binary").absolutePath } ?: binary
+}
+
+androidComponents {
+    onVariants { variant ->
+        val variantName = variant.name.replaceFirstChar { it.titlecase() }
+        val applicationId = variant.applicationId
+
+        tasks.register<Exec>("launch$variantName") {
+            group = "install"
+            description = "Installs the ${variant.name} variant and starts it on the device."
+            dependsOn("install$variantName")
+            executable = adbExecutable
+            argumentProviders.add(
+                CommandLineArgumentProvider {
+                    listOf(
+                        "shell",
+                        "am",
+                        "start",
+                        "-n",
+                        "${applicationId.get()}/com.serranoie.app.minus.presentation.MainActivity",
+                    )
+                },
+            )
+        }
+    }
+}
+
 dependencies {
     implementation(project(":sync-contract"))
+    implementation(project(":island-sdk"))
 
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.20") {
@@ -222,6 +281,7 @@ dependencies {
     }
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.biometric)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.process)
@@ -253,6 +313,7 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.google.truth)
     androidTestImplementation(libs.mockk.android)
+    androidTestImplementation(libs.androidx.room.testing)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
@@ -270,6 +331,7 @@ dependencies {
     implementation(libs.androidx.room.paging)
     implementation(libs.androidx.hilt.navigationcompose)
     implementation(libs.androidx.navigationcompose)
+    implementation(libs.androidx.navigationevent.compose)
     "wearImplementation"(libs.play.services.wearable)
     "wearImplementation"(libs.kotlinx.coroutines.playservices)
     implementation(libs.androidx.lifecycle.viewmodelcompose)
@@ -283,6 +345,10 @@ dependencies {
     implementation(libs.commons.csv)
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
+    implementation(libs.tesseract4android)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     ksp(libs.androidx.room.compiler)
     ksp(libs.androidx.hilt.compiler)
     ksp(libs.dagger.compiler)
@@ -298,6 +364,7 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling.v106)
     debugImplementation(libs.androidx.compose.ui.testmanifest.v183)
+    "betaImplementation"(libs.androidx.compose.ui.testmanifest.v183)
 }
 
 val prepareReleaseNotes by tasks.registering {
@@ -362,6 +429,7 @@ val generateChangelogKotlin by tasks.registering {
     val outputDir = layout.buildDirectory.dir("generated/source/changelog")
 
     inputs.dir(fastlaneDir).withPropertyName("fastlaneChangelogDir")
+    inputs.property("versionTags", gitOutput("tag", "--list", "v*").orEmpty())
     outputs.dir(outputDir).withPropertyName("generatedChangelogDir")
 
     doLast {

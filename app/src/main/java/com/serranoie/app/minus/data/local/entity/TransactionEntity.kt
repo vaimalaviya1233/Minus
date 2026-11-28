@@ -1,5 +1,6 @@
 package com.serranoie.app.minus.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -18,6 +19,8 @@ data class TransactionEntity(
     val id: Long = 0,
     val amount: String,
     val comment: String,
+    @ColumnInfo(defaultValue = "''")
+    val note: String = "",
     val date: Long,
     val createdAt: Long = System.currentTimeMillis(),
     val clientGeneratedId: String? = null,
@@ -28,12 +31,16 @@ data class TransactionEntity(
     val subscriptionDay: Int? = null,
     val categoryId: Long? = null,
     val isCredit: Boolean = false,
-    val isCreditPaid: Boolean = false
+    val isCreditPaid: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val isAdjustment: Boolean = false,
+    val pocketId: Long? = null,
 ) {
     companion object {
         fun fromDomain(
             amount: String,
             comment: String,
+            note: String = "",
             date: LocalDateTime,
             isRecurrent: Boolean = false,
             recurrentFrequency: String? = null,
@@ -41,11 +48,13 @@ data class TransactionEntity(
             subscriptionDay: Int? = null,
             categoryId: Long? = null,
             isCredit: Boolean = false,
-            isCreditPaid: Boolean = false
+            isCreditPaid: Boolean = false,
+            isAdjustment: Boolean = false
         ): TransactionEntity = TransactionEntity(
             id = 0,
             amount = amount,
             comment = comment,
+            note = note,
             date = date.toEpochSecond(ZoneOffset.UTC) * 1000,
             isRecurrent = isRecurrent,
             recurrentFrequency = recurrentFrequency,
@@ -53,7 +62,8 @@ data class TransactionEntity(
             subscriptionDay = subscriptionDay,
             categoryId = categoryId,
             isCredit = isCredit,
-            isCreditPaid = isCreditPaid
+            isCreditPaid = isCreditPaid,
+            isAdjustment = isAdjustment
         )
     }
 }

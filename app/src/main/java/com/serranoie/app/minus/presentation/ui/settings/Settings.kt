@@ -44,24 +44,25 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material.icons.filled.TipsAndUpdates
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Publish
 import androidx.compose.material.icons.rounded.QuestionMark
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material.icons.rounded.Sell
+import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TipsAndUpdates
-import androidx.compose.material.icons.rounded.YoutubeSearchedFor
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -69,6 +70,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -82,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
@@ -100,45 +103,50 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.serranoie.app.minus.BuildConfig
 import com.serranoie.app.minus.R
+import com.serranoie.app.minus.domain.model.Category
+import com.serranoie.app.minus.domain.model.CategoryLimitUnit
 import com.serranoie.app.minus.domain.model.PeriodMappingMode
 import com.serranoie.app.minus.domain.model.SavingsPreferences
-import com.serranoie.app.minus.presentation.ui.history.RecurrentPaymentsViewMode
+import com.serranoie.app.minus.presentation.ui.editor.category.CategoryLimitDialog
 import com.serranoie.app.minus.presentation.ui.settings.bugreport.buildAppEnvironmentMetadata
 import com.serranoie.app.minus.presentation.ui.settings.components.NotificationPermissionItem
 import com.serranoie.app.minus.presentation.ui.settings.savings.SavingsPreferencesEditor
 import com.serranoie.app.minus.presentation.ui.settings.savings.savingsPreferencesSummary
+import com.serranoie.app.minus.presentation.ui.settings.widgets.WidgetGallerySheet
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.bodySmallCondensed
-import com.serranoie.app.minus.presentation.ui.theme.labelSmallCondensed
 import com.serranoie.app.minus.presentation.ui.theme.component.CustomPaddedExpandableItem
 import com.serranoie.app.minus.presentation.ui.theme.component.CustomPaddedListItem
-import com.serranoie.app.minus.presentation.ui.theme.component.PaddedExpandableList
 import com.serranoie.app.minus.presentation.ui.theme.component.PaddedListGroup
+import com.serranoie.app.minus.presentation.ui.theme.component.PaddedExpandableList
 import com.serranoie.app.minus.presentation.ui.theme.component.PaddedListItemPosition
-import com.serranoie.app.minus.presentation.ui.theme.component.SelectableInfoPaddedItem
 import com.serranoie.app.minus.presentation.ui.theme.component.SelectablePaddedItem
+import com.serranoie.app.minus.presentation.ui.theme.component.SettingsLeadingIcon
+import com.serranoie.app.minus.presentation.ui.theme.component.SettingsToggleItem
 import com.serranoie.app.minus.presentation.ui.theme.labelLargeCondensed
+import com.serranoie.app.minus.presentation.ui.theme.labelSmallCondensed
 import com.serranoie.app.minus.presentation.util.Utils
 import com.serranoie.app.minus.presentation.util.Utils.toggleFeedback
 import com.serranoie.app.minus.presentation.util.Utils.weakHapticFeedback
-import kotlinx.coroutines.launch
+import com.serranoie.app.minus.presentation.util.font.format.formatCurrencySymbolOnly
+import com.serranoie.app.minus.presentation.util.haptic.HapticUtil
+import java.math.BigDecimal
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun Settings(
     modifier: Modifier = Modifier,
     isCensored: Boolean = false,
-    isCreditQuickToggleFeatureEnabled: Boolean,
-    showPastTransactions: Boolean = true,
-    recurrentPaymentsViewMode: RecurrentPaymentsViewMode,
     notificationHour: Int,
     notificationMinute: Int,
     recurrentNotificationHour: Int,
@@ -146,13 +154,7 @@ fun Settings(
     exactAlarmEnabled: Boolean,
     notificationPermissionGranted: Boolean,
     onCensorModeToggle: () -> Unit = {},
-    onCreditQuickToggleFeatureToggle: () -> Unit,
-    onShowPastTransactionsToggle: () -> Unit = {},
-    isCategoryPickerDirectPopupEnabled: Boolean = false,
-    isCategoryGridModeEnabled: Boolean = false,
-    onCategoryPickerDirectPopupFeatureToggle: () -> Unit = {},
-    onCategoryGridModeToggle: () -> Unit = {},
-    onRecurrentPaymentsViewModeChange: (RecurrentPaymentsViewMode) -> Unit,
+    onNavigateToFeatureLab: () -> Unit = {},
     onNotificationTimeChange: (Int, Int) -> Unit,
     onRecurrentNotificationTimeChange: (Int, Int) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
@@ -161,6 +163,11 @@ fun Settings(
     onPeriodMappingModeChange: (PeriodMappingMode) -> Unit,
     savingsPreferences: SavingsPreferences = SavingsPreferences.DEFAULT,
     onSavingsPreferencesChange: (SavingsPreferences) -> Unit = {},
+    savingsReminderEnabled: Boolean = false,
+    categories: List<Category> = emptyList(),
+    currencyCode: String = "USD",
+    onSetCategoryLimit: (String, BigDecimal?, CategoryLimitUnit) -> Unit,
+    onSavingsReminderToggle: (Boolean) -> Unit,
     onExportCsv: () -> Unit = {},
     onImportCsv: () -> Unit = {},
     onResetTutorial: () -> Unit = {},
@@ -169,13 +176,13 @@ fun Settings(
     onNavigateToAppearance: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
-    var showRecurrentPaymentsViewModeDialog by remember { mutableStateOf(false) }
     var showNotificationTimePicker by remember { mutableStateOf(false) }
     var showRecurrentNotificationTimePicker by remember { mutableStateOf(false) }
-    var isCreditFeatureExpanded by remember { mutableStateOf(false) }
-    var isCategoryFeatureExpanded by remember { mutableStateOf(false) }
+    var showWidgetsSheet by remember { mutableStateOf(false) }
+    val widgetsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isSavingsExpanded by remember { mutableStateOf(false) }
-    val dismissRecurrentPaymentsViewModeDialog = { showRecurrentPaymentsViewModeDialog = false }
+    var isLimitsExpanded by remember { mutableStateOf(false) }
+    var limitTarget by remember { mutableStateOf<Category?>(null) }
     val dismissNotificationTimePicker = { showNotificationTimePicker = false }
     val dismissRecurrentNotificationTimePicker = { showRecurrentNotificationTimePicker = false }
     val scrollBehavior =
@@ -273,11 +280,7 @@ fun Settings(
                         position = PaddedListItemPosition.First,
                         modifier = Modifier.testTag("SettingsAppearanceItem")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Default.Palette)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -298,28 +301,40 @@ fun Settings(
                         )
                     }
 
-                    SelectablePaddedItem(
-                        label = stringResource(R.string.settings_censor_mode_title),
-                        subtitle = stringResource(R.string.settings_censor_mode_subtitle),
-                        isActive = isCensored,
-                        onClick = onCensorModeToggle,
-                        position = PaddedListItemPosition.Last,
+                    SettingsToggleItem(
+                        icon = Icons.Outlined.RemoveRedEye,
+                        title = stringResource(R.string.settings_censor_mode_title),
+                        description = stringResource(R.string.settings_censor_mode_subtitle),
+                        checked = isCensored,
+                        onToggle = onCensorModeToggle,
+                        position = PaddedListItemPosition.Middle,
                         modifier = Modifier.testTag("SettingsCensorModeItem"),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.RemoveRedEye,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                        expandDescription = false,
+                    )
+
+                    CustomPaddedListItem(
+                        onClick = {
+                            showWidgetsSheet = true
+                            view.weakHapticFeedback()
                         },
-                        trailingContent = {
-                            Switch(
-                                checked = isCensored, onCheckedChange = {
-                                    onCensorModeToggle()
-                                }, modifier = Modifier.testTag("SettingsCensorModeSwitch")
+                        position = PaddedListItemPosition.Last,
+                        modifier = Modifier.testTag("SettingsWidgetsItem")
+                    ) {
+                        SettingsLeadingIcon(icon = Icons.Default.Widgets)
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_widgets_title),
+                                style = MaterialTheme.typography.bodyMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_widgets_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    )
+                    }
                 }
             }
 
@@ -327,219 +342,32 @@ fun Settings(
                 PaddedListGroup(
                     title = stringResource(R.string.settings_section_features)
                 ) {
-                    PaddedExpandableList(
-                        isExpanded = isCreditFeatureExpanded,
-                        onToggleExpanded = { isCreditFeatureExpanded = !isCreditFeatureExpanded },
-                        modifier = Modifier
-                            .testTag("SettingsCreditQuickToggleFeatureItem"),
-                        headerLabel = stringResource(R.string.settings_feature_credit_toggle_title),
-                        containerPosition = PaddedListItemPosition.First,
-                        headerVerticalPadding = 20.dp,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.CreditCard,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        expandedContent = {
-                            SelectableInfoPaddedItem(
-                                isActive = isCreditQuickToggleFeatureEnabled,
-                                onClick = onCreditQuickToggleFeatureToggle,
-                                position = PaddedListItemPosition.Middle,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.settings_what_is_this_for),
-                                        style = MaterialTheme.typography.labelSmallCondensed,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Text(
-                                    text = stringResource(R.string.settings_feature_credit_toggle_details),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_feature_credit_toggle_switch_label),
-                                        style = MaterialTheme.typography.bodyMediumEmphasized,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(
-                                        checked = isCreditQuickToggleFeatureEnabled,
-                                        onCheckedChange = { onCreditQuickToggleFeatureToggle() },
-                                        modifier = Modifier.testTag("SettingsCreditQuickToggleFeatureSwitch")
-                                    )
-                                }
-                            }
-                        })
-
-                    SelectablePaddedItem(
-                        label = stringResource(R.string.settings_feature_show_past_transactions_title),
-                        subtitle = stringResource(R.string.settings_feature_show_past_transactions_subtitle),
-                        isActive = showPastTransactions,
-                        onClick = onShowPastTransactionsToggle,
-                        position = PaddedListItemPosition.Middle,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.YoutubeSearchedFor,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = showPastTransactions,
-                                onCheckedChange = { onShowPastTransactionsToggle() },
-                            )
-                        }
-                    )
-
-                    PaddedExpandableList(
-                        isExpanded = isCategoryFeatureExpanded,
-                        onToggleExpanded = {
-                            isCategoryFeatureExpanded = !isCategoryFeatureExpanded
-                        },
-                        headerLabel = stringResource(R.string.settings_category_behavior_title),
-                        containerPosition = PaddedListItemPosition.Middle,
-                        headerSubtitle = stringResource(R.string.settings_category_behavior_subtitle),
-                        headerVerticalPadding = 20.dp,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Sell,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        expandedContent = {
-                            SelectableInfoPaddedItem(
-                                isActive = isCategoryPickerDirectPopupEnabled,
-                                onClick = onCategoryPickerDirectPopupFeatureToggle,
-                                position = PaddedListItemPosition.Middle,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.settings_what_is_this_for),
-                                        style = MaterialTheme.typography.labelSmallCondensed,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Text(
-                                    text = stringResource(R.string.settings_category_picker_direct_popup_description),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_category_picker_direct_popup_switch_label),
-                                        style = MaterialTheme.typography.bodyMediumEmphasized,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(
-                                        checked = isCategoryPickerDirectPopupEnabled,
-                                        onCheckedChange = { onCategoryPickerDirectPopupFeatureToggle() },
-                                    )
-                                }
-                            }
-                            SelectableInfoPaddedItem(
-                                isActive = isCategoryGridModeEnabled,
-                                onClick = onCategoryGridModeToggle,
-                                position = PaddedListItemPosition.Middle,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.settings_what_is_this_for),
-                                        style = MaterialTheme.typography.labelSmallCondensed,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Text(
-                                    text = stringResource(R.string.settings_category_grid_mode_description),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_category_grid_mode_switch_label),
-                                        style = MaterialTheme.typography.bodyMediumEmphasized,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(
-                                        checked = isCategoryGridModeEnabled,
-                                        onCheckedChange = { onCategoryGridModeToggle() },
-                                    )
-                                }
-                            }
-                        })
-
                     CustomPaddedListItem(
                         onClick = {
-                            showRecurrentPaymentsViewModeDialog = true
+                            onNavigateToFeatureLab()
                             view.weakHapticFeedback()
                         },
-                        position = PaddedListItemPosition.Middle,
-                        modifier = Modifier.testTag("SettingsRecurrentPaymentsViewModeItem")
+                        position = PaddedListItemPosition.First,
+                        modifier = Modifier.testTag("SettingsFeatureLabItem")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ViewList,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.Science)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.settings_recurrent_payments_view_mode_title),
+                                text = stringResource(R.string.settings_feature_lab_title),
                                 style = MaterialTheme.typography.bodyMediumEmphasized,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = stringResource(R.string.settings_recurrent_payments_view_mode_subtitle),
+                                text = stringResource(R.string.settings_feature_lab_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(
-                            text = recurrentPaymentsViewMode.label(),
-                            style = MaterialTheme.typography.labelLargeCondensed,
-                            color = MaterialTheme.colorScheme.primary
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -551,11 +379,7 @@ fun Settings(
                         position = PaddedListItemPosition.Last,
                         modifier = Modifier.testTag("SettingsResetTutorialItem")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.TipsAndUpdates,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.TipsAndUpdates)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -579,15 +403,14 @@ fun Settings(
                 ) {
                     CustomPaddedExpandableItem(
                         isExpanded = isSavingsExpanded,
-                        onToggleExpanded = { isSavingsExpanded = !isSavingsExpanded },
-                        position = PaddedListItemPosition.Single,
+                        onToggleExpanded = {
+                            isSavingsExpanded = !isSavingsExpanded
+                            view.weakHapticFeedback()
+                        },
+                        position = PaddedListItemPosition.First,
                         modifier = Modifier.testTag("SettingsSavingsPreferencesItem"),
                         defaultContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.Savings,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            SettingsLeadingIcon(icon = Icons.Rounded.Savings)
                             Spacer(modifier = Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -596,7 +419,7 @@ fun Settings(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = savingsPreferencesSummary(savingsPreferences),
+                                    text = savingsPreferencesSummary(savingsPreferences, currencyCode),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -622,6 +445,83 @@ fun Settings(
                             )
                         },
                     )
+
+                    val limitedCount = categories.count { it.limit != null }
+                    PaddedExpandableList(
+                        isExpanded = isLimitsExpanded,
+                        onToggleExpanded = {
+                            isLimitsExpanded = !isLimitsExpanded
+                            view.weakHapticFeedback()
+                        },
+                        headerLabel = stringResource(R.string.settings_category_limits_title),
+                        containerPosition = PaddedListItemPosition.Middle,
+                        headerSubtitle = if (limitedCount == 0) {
+                            stringResource(R.string.settings_category_limits_subtitle_empty)
+                        } else {
+                            stringResource(
+                                R.string.settings_category_limits_subtitle_count,
+                                limitedCount,
+                                categories.size,
+                            )
+                        },
+                        leadingIcon = { SettingsLeadingIcon(icon = Icons.Rounded.Speed) },
+                        modifier = Modifier.testTag("SettingsCategoryLimitsItem"),
+                        expandedContent = {
+                            if (categories.isEmpty()) {
+                                SelectablePaddedItem(
+                                    label = stringResource(R.string.settings_category_limits_no_categories),
+                                    isActive = false,
+                                    onClick = {},
+                                )
+                            }
+                            categories.forEach { category ->
+                                SelectablePaddedItem(
+                                    label = category.name,
+                                    isActive = category.limit != null,
+                                    onClick = { limitTarget = category },
+                                    subtitle = category.limit?.let { limit ->
+                                        stringResource(
+                                            if (limit.unit == CategoryLimitUnit.WEEKLY) {
+                                                R.string.category_limit_summary_weekly
+                                            } else {
+                                                R.string.category_limit_summary_period
+                                            },
+                                            formatCurrencySymbolOnly(limit.amount, currencyCode),
+                                        )
+                                    } ?: stringResource(R.string.category_limit_none),
+                                )
+                            }
+                        },
+                    )
+
+                    CustomPaddedListItem(
+                        onClick = {
+                            onSavingsReminderToggle(!savingsReminderEnabled)
+                            view.toggleFeedback()
+                        },
+                        position = PaddedListItemPosition.Last,
+                        modifier = Modifier.testTag("SettingsSavingsReminderItem"),
+                    ) {
+                        SettingsLeadingIcon(icon = Icons.Rounded.NotificationsActive)
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_savings_reminder_title),
+                                style = MaterialTheme.typography.bodyMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_savings_reminder_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Switch(
+                            checked = savingsReminderEnabled,
+                            onCheckedChange = onSavingsReminderToggle,
+                        )
+                    }
                 }
             }
 
@@ -642,11 +542,7 @@ fun Settings(
                         },
                         position = PaddedListItemPosition.Middle,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccessTime,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.AccessTime)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -676,11 +572,7 @@ fun Settings(
                         },
                         position = PaddedListItemPosition.Middle,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Repeat,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.Repeat)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -715,14 +607,13 @@ fun Settings(
                             null
                         },
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Alarm,
-                            contentDescription = null,
+                        SettingsLeadingIcon(
+                            icon = Icons.Rounded.Alarm,
                             tint = if (exactAlarmEnabled) {
-                                MaterialTheme.colorScheme.primary
+                                null
                             } else {
                                 MaterialTheme.colorScheme.error
-                            }
+                            },
                         )
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -763,11 +654,7 @@ fun Settings(
                             view.toggleFeedback()
                         }, position = PaddedListItemPosition.First
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Backup,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.Backup)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -789,11 +676,7 @@ fun Settings(
                             view.toggleFeedback()
                         }, position = PaddedListItemPosition.Last
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Publish,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.Publish)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -822,11 +705,7 @@ fun Settings(
                         },
                         position = PaddedListItemPosition.First,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.AutoAwesome)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -852,15 +731,11 @@ fun Settings(
 
                     CustomPaddedListItem(
                         onClick = {
-                            Utils.openWebLink(context, "https://www.github.com/isaacsa51/Minus")
+                            Utils.openWebLink(context, "https://github.com/isaacsa51/Minus/wiki")
                             view.weakHapticFeedback()
                         }, position = PaddedListItemPosition.Middle
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QuestionMark,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.QuestionMark)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -874,6 +749,11 @@ fun Settings(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
 
                     CustomPaddedListItem(
@@ -882,11 +762,7 @@ fun Settings(
                             view.weakHapticFeedback()
                         }, position = PaddedListItemPosition.Middle
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.BugReport,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.BugReport)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -900,6 +776,11 @@ fun Settings(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
 
                     CustomPaddedListItem(
@@ -918,11 +799,7 @@ fun Settings(
                             }
                         },
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        SettingsLeadingIcon(icon = Icons.Rounded.Info)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -939,14 +816,6 @@ fun Settings(
                     }
                 }
             }
-        }
-
-        if (showRecurrentPaymentsViewModeDialog) {
-            RecurrentPaymentsViewModePickerDialog(
-                currentMode = recurrentPaymentsViewMode,
-                onModeSelected = onRecurrentPaymentsViewModeChange,
-                onDismiss = dismissRecurrentPaymentsViewModeDialog,
-            )
         }
 
         if (showNotificationTimePicker) {
@@ -971,162 +840,68 @@ fun Settings(
                 })
         }
 
+        if (showWidgetsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showWidgetsSheet = false },
+                sheetState = widgetsSheetState,
+            ) {
+                WidgetGallerySheet()
+            }
+        }
+
+        limitTarget?.let { target ->
+            CategoryLimitDialog(
+                categoryName = target.name,
+                current = target.limit,
+                onDismiss = { limitTarget = null },
+                onSave = { amount, unit ->
+                    onSetCategoryLimit(target.name, amount, unit)
+                    limitTarget = null
+                },
+            )
+        }
     }
 }
 
+
+private fun Context.copyAppEnvironmentMetadataToClipboard() {
+    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(
+        ClipData.newPlainText(
+            "Minus app environment metadata",
+            buildAppEnvironmentMetadata(),
+        )
+    )
+}
+
+private fun formatNotificationTime(
+    context: Context, hour: Int, minute: Int
+): String {
+    val pattern = if (android.text.format.DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"
+    return LocalTime.of(hour, minute)
+        .format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+}
+
+@Preview
 @Composable
-fun RecurrentPaymentsViewModePickerDialog(
-    currentMode: RecurrentPaymentsViewMode,
-    onModeSelected: (RecurrentPaymentsViewMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            modifier = Modifier.testTag("RecurrentPaymentsViewModePickerDialog")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_recurrent_payments_view_mode_dialog_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (currentMode == RecurrentPaymentsViewMode.HORIZONTAL_LIST) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            }
-                        )
-                        .clickable(onClick = {
-                            onModeSelected(RecurrentPaymentsViewMode.HORIZONTAL_LIST)
-                            onDismiss()
-                        })
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Repeat,
-                        contentDescription = null,
-                        tint = if (currentMode == RecurrentPaymentsViewMode.HORIZONTAL_LIST) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(24.dp)
-                    )
-
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.settings_recurrent_payments_view_mode_horizontal_title),
-                            style = MaterialTheme.typography.bodyMediumEmphasized,
-                            fontWeight = if (currentMode == RecurrentPaymentsViewMode.HORIZONTAL_LIST) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (currentMode == RecurrentPaymentsViewMode.HORIZONTAL_LIST) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_recurrent_payments_view_mode_horizontal_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (currentMode == RecurrentPaymentsViewMode.HORIZONTAL_LIST) {
-                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-
-                    if (currentMode == RecurrentPaymentsViewMode.HORIZONTAL_LIST) {
-                        RadioButton(
-                            selected = true, onClick = null, colors = RadioButtonDefaults.colors(
-                                selectedColor = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (currentMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            }
-                        )
-                        .clickable(onClick = {
-                            onModeSelected(RecurrentPaymentsViewMode.VERTICAL_LIST)
-                            onDismiss()
-                        })
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Repeat,
-                        contentDescription = null,
-                        tint = if (currentMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(24.dp)
-                    )
-
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.settings_recurrent_payments_view_mode_vertical_title),
-                            style = MaterialTheme.typography.bodyMediumEmphasized,
-                            fontWeight = if (currentMode == RecurrentPaymentsViewMode.VERTICAL_LIST) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (currentMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_recurrent_payments_view_mode_vertical_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (currentMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-
-                    if (currentMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                        RadioButton(
-                            selected = true, onClick = null, colors = RadioButtonDefaults.colors(
-                                selectedColor = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                    }
-                }
-            }
-        }
+private fun PreviewSettings() {
+    MinusTheme {
+        Settings(
+            notificationHour = 9,
+            notificationMinute = 0,
+            recurrentNotificationHour = 8,
+            recurrentNotificationMinute = 0,
+            exactAlarmEnabled = true,
+            notificationPermissionGranted = true,
+            onNotificationTimeChange = { _, _ -> },
+            onRecurrentNotificationTimeChange = { _, _ -> },
+            onOpenExactAlarmSettings = {},
+            onOpenNotificationSettings = {},
+            periodMappingMode = PeriodMappingMode.ACTIVE_BUDGET,
+            onPeriodMappingModeChange = {},
+            onSavingsReminderToggle = {},
+            onSetCategoryLimit = { _, _, _ -> },
+            onNavigateToAppearance = {})
     }
 }
 
@@ -1166,61 +941,5 @@ private fun NotificationTimePickerDialog(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun RecurrentPaymentsViewMode.label(): String {
-    return when (this) {
-        RecurrentPaymentsViewMode.HORIZONTAL_LIST -> stringResource(
-            R.string.settings_recurrent_payments_view_mode_horizontal_title
-        )
-
-        RecurrentPaymentsViewMode.VERTICAL_LIST -> stringResource(
-            R.string.settings_recurrent_payments_view_mode_vertical_title
-        )
-    }
-}
-
-private fun Context.copyAppEnvironmentMetadataToClipboard() {
-    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(
-        ClipData.newPlainText(
-            "Minus app environment metadata",
-            buildAppEnvironmentMetadata(),
-        )
-    )
-}
-
-private fun formatNotificationTime(
-    context: Context, hour: Int, minute: Int
-): String {
-    val pattern = if (android.text.format.DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"
-    return LocalTime.of(hour, minute)
-        .format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
-}
-
-@Preview
-@Composable
-private fun PreviewSettings() {
-    MinusTheme {
-        Settings(
-            isCreditQuickToggleFeatureEnabled = false,
-            recurrentPaymentsViewMode = RecurrentPaymentsViewMode.HORIZONTAL_LIST,
-            notificationHour = 9,
-            notificationMinute = 0,
-            recurrentNotificationHour = 8,
-            recurrentNotificationMinute = 0,
-            exactAlarmEnabled = true,
-            notificationPermissionGranted = true,
-            onCreditQuickToggleFeatureToggle = {},
-            onRecurrentPaymentsViewModeChange = {},
-            onNotificationTimeChange = { _, _ -> },
-            onRecurrentNotificationTimeChange = { _, _ -> },
-            onOpenExactAlarmSettings = {},
-            onOpenNotificationSettings = {},
-            periodMappingMode = PeriodMappingMode.ACTIVE_BUDGET,
-            onPeriodMappingModeChange = {},
-            onNavigateToAppearance = {})
     }
 }

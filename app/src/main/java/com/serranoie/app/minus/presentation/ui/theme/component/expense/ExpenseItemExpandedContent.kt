@@ -15,6 +15,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,7 +35,6 @@ import com.serranoie.app.minus.presentation.ui.theme.bodySmallCondensed
 import com.serranoie.app.minus.presentation.ui.theme.labelLargeCondensed
 import com.serranoie.app.minus.presentation.util.censor
 import com.serranoie.app.minus.presentation.util.font.format.calculateDaysToCutoff
-import com.serranoie.app.minus.presentation.ui.theme.colorGood
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.LocalDateTime
@@ -51,7 +51,8 @@ fun ExpenseItemExpandedContent(
     onMarkAsPaid: () -> Unit,
     readOnly: Boolean,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit = {},
+    onClick: (() -> Unit)? = null,
+    onSkip: (() -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     creditCardCutoffDay: Int? = null,
@@ -62,19 +63,31 @@ fun ExpenseItemExpandedContent(
     val chargeDayLabel = stringResource(R.string.charge_day)
 
     val isIncome = transaction.amount < BigDecimal.ZERO
+    val isDecrease = transaction.amount > BigDecimal.ZERO && transaction.isAdjustment
+    val isSlanted = isIncome || isDecrease
 
     val transactionDateText = transaction.date?.let { date ->
         prettyDate(date, showTime = true, forceHideDate = false, human = true)
     } ?: withoutDate
     val recurrenceLabel = when (transaction.recurrentFrequency) {
+        RecurrentFrequency.ONCE -> stringResource(R.string.recurrent_frequency_once)
         RecurrentFrequency.WEEKLY -> stringResource(R.string.recurrent_frequency_weekly)
         RecurrentFrequency.BIWEEKLY -> stringResource(R.string.recurrent_frequency_biweekly)
         RecurrentFrequency.MONTHLY -> stringResource(R.string.recurrent_frequency_monthly)
         null -> ""
     }
 
+    val descriptionLabel = stringResource(R.string.description)
+    val adjustmentReasonLabel = stringResource(R.string.adjustment_reason)
+
+    val noteLabel = stringResource(R.string.extra_note_label)
+
     val details = buildList {
-        add(stringResource(R.string.description) to transaction.comment.ifEmpty { stringResource(if (isIncome) R.string.no_name_income else R.string.no_name) })
+        val reasonLabel = if (isSlanted) adjustmentReasonLabel else descriptionLabel
+        add(reasonLabel to transaction.comment.ifEmpty { stringResource(if (isIncome) R.string.no_name_income else R.string.no_name) })
+        if (transaction.note.isNotBlank()) {
+            add(noteLabel to transaction.note)
+        }
         add(dateLabel to transactionDateText)
 
         if (transaction.isCredit && creditCardCutoffDay != null) {
@@ -114,7 +127,7 @@ fun ExpenseItemExpandedContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -126,13 +139,13 @@ fun ExpenseItemExpandedContent(
         )
 
         Text(
-            text = if (isIncome) {
-                "+${currencyFormat.format(transaction.amount.abs())}"
-            } else {
-                currencyFormat.format(transaction.amount)
+            text = when {
+                isIncome -> "+${currencyFormat.format(transaction.amount.abs())}"
+                isDecrease -> "-${currencyFormat.format(transaction.amount)}"
+                else -> currencyFormat.format(transaction.amount)
             },
             style = MaterialTheme.typography.headlineSmallEmphasized,
-            color = if (isIncome) colorGood else MaterialTheme.colorScheme.error,
+            color = if (isIncome) MinusTheme.budgetStatus.good else MaterialTheme.colorScheme.error,
             fontWeight = FontWeight.Black,
             textAlign = TextAlign.Center,
             modifier = Modifier
@@ -170,7 +183,7 @@ fun ExpenseItemExpandedContent(
                     modifier = Modifier
                         .weight(1f)
                         .then(
-                            if (label == stringResource(R.string.description) && sharedTransitionScope != null && animatedVisibilityScope != null) {
+                            if ((label == descriptionLabel || label == adjustmentReasonLabel) && sharedTransitionScope != null && animatedVisibilityScope != null) {
                                 with(sharedTransitionScope) {
                                     Modifier.sharedElement(
                                         rememberSharedContentState(key = "comment_${transaction.id}"),
@@ -188,18 +201,35 @@ fun ExpenseItemExpandedContent(
         Spacer(modifier = Modifier.height(4.dp))
 
         if (transaction.isRecurrent) {
-            Button(
-                onClick = onMarkAsPaid,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.mark_as_paid),
-                    style = MaterialTheme.typography.labelSmallEmphasized,
-                )
+                Button(
+                    onClick = onMarkAsPaid,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(R.string.mark_as_paid),
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                    )
+                }
+
+                if (onSkip != null) {
+                    OutlinedButton(
+                        onClick = onSkip,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.subscriptions_skip_this_cycle),
+                            style = MaterialTheme.typography.labelSmallEmphasized,
+                        )
+                    }
+                }
             }
         }
 

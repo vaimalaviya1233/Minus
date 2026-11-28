@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -40,13 +43,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import com.serranoie.app.minus.R
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 
 /**
@@ -139,7 +151,7 @@ fun ListItem(
 
             trailingContent?.invoke() ?: Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Navigate",
+                contentDescription = stringResource(R.string.navigate),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -331,82 +343,21 @@ fun SelectablePaddedItem(
 }
 
 /**
- * A selectable card item that hosts arbitrary content, similar to how [PaddedListGroup] exposes
- * a [content] slot. Use this when a single selectable card needs to compose multiple
- * sub-elements (Text, Switch, Row, etc.) while preserving the segmented padded list shape and
- * the active/inactive styling of [SelectablePaddedItem].
- *
- * Supports two visual states:
- * - **Inactive:** blends into the surface background
- * - **Active:** pill-shaped with secondaryContainer background and larger corner radius
- *
- * @param isActive Whether the item is in active/selected state
- * @param onClick Click handler for the whole card
- * @param modifier Modifier applied to the item
- * @param position The position in the list (affects inactive corner rounding)
- * @param content Composable content rendered inside the card (ColumnScope)
- */
-@Composable
-fun SelectableInfoPaddedItem(
-    isActive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    position: PaddedListItemPosition = PaddedListItemPosition.Middle,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val shape = when {
-        isActive -> RoundedCornerShape(16.dp)
-        position == PaddedListItemPosition.Single -> RoundedCornerShape(16.dp)
-        position == PaddedListItemPosition.First -> RoundedCornerShape(
-            topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp
-        )
-
-        position == PaddedListItemPosition.Last -> RoundedCornerShape(
-            bottomStart = 16.dp, bottomEnd = 16.dp, topStart = 4.dp, topEnd = 4.dp
-        )
-
-        else -> RoundedCornerShape(4.dp)
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable { onClick() },
-        shape = shape,
-        color = if (isActive) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
-        contentColor = if (isActive) {
-            MaterialTheme.colorScheme.onSecondaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            content = content
-        )
-    }
-}
-
-/**
  * A padded list group container with rounded corners that handles item positioning automatically.
  *
  * @param modifier Modifier to be applied to the container
  * @param title Optional title displayed above the group
+ * @param paddingValues Padding values applied around the group container
  * @param content The composable content to be displayed inside the group
  */
 @Composable
 fun PaddedListGroup(
     modifier: Modifier = Modifier,
     title: String? = null,
+    paddingValues: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(modifier = modifier.padding(16.dp)) {
+    Column(modifier = modifier.padding(paddingValues)) {
         title?.let {
             Text(
                 text = it,
@@ -441,18 +392,7 @@ fun PaddedListItem(
     onClick: () -> Unit,
     position: PaddedListItemPosition = PaddedListItemPosition.Middle,
 ) {
-    val shape = when (position) {
-        PaddedListItemPosition.First -> RoundedCornerShape(
-            topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp
-        )
-
-        PaddedListItemPosition.Last -> RoundedCornerShape(
-            bottomStart = 16.dp, bottomEnd = 16.dp, topStart = 4.dp, topEnd = 4.dp
-        )
-
-        PaddedListItemPosition.Single -> RoundedCornerShape(16.dp)
-        PaddedListItemPosition.Middle -> RoundedCornerShape(4.dp)
-    }
+    val shape = position.toShape()
 
     Surface(
         shape = shape,
@@ -494,9 +434,10 @@ fun PaddedListItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CustomPaddedListItem(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     position: PaddedListItemPosition = PaddedListItemPosition.Middle,
     modifier: Modifier = Modifier,
+    rowModifier: Modifier = Modifier,
     background: Color = MaterialTheme.colorScheme.surfaceContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     onLongClick: (() -> Unit)? = null,
@@ -504,18 +445,7 @@ fun CustomPaddedListItem(
     customShape: Shape? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val shape = customShape ?: when (position) {
-        PaddedListItemPosition.First -> RoundedCornerShape(
-            topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp
-        )
-
-        PaddedListItemPosition.Last -> RoundedCornerShape(
-            bottomStart = 16.dp, bottomEnd = 16.dp, topStart = 4.dp, topEnd = 4.dp
-        )
-
-        PaddedListItemPosition.Single -> RoundedCornerShape(16.dp)
-        PaddedListItemPosition.Middle -> RoundedCornerShape(4.dp)
-    }
+    val shape = customShape ?: position.toShape()
 
     Surface(
         shape = shape,
@@ -528,9 +458,21 @@ fun CustomPaddedListItem(
     ) {
         Row(
             modifier = Modifier
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick,
+                .then(
+                    if (rowModifier != Modifier) {
+                        rowModifier
+                    } else if (onClick != null || onLongClick != null) {
+                        Modifier.combinedClickable(
+                            onClick = onClick ?: {},
+                            onLongClick = onLongClick,
+                        ).let {
+                            if (onClick == null) {
+                                it.semantics {
+                                    onClick(action = null)
+                                }
+                            } else it
+                        }
+                    } else Modifier
                 )
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -545,6 +487,11 @@ fun CustomPaddedListItem(
  * @param isExpanded Whether the item is currently expanded
  * @param onToggleExpanded Callback when the item is clicked to toggle expansion
  * @param position The position of this item in the list (affects corner rounding)
+ * @param background The background color for the item
+ * @param contentColor The content color for the item
+ * @param borderStroke Optional border, e.g. to flag the item as needing attention
+ * @param customShape Overrides the position-derived shape, e.g. a [MorphCornerShape] that
+ *                    animates the corners while the item expands
  * @param defaultContent The content to show when collapsed
  * @param expandedContent The content to show when expanded
  */
@@ -554,10 +501,15 @@ fun CustomPaddedExpandableItem(
     onToggleExpanded: () -> Unit,
     position: PaddedListItemPosition = PaddedListItemPosition.Middle,
     modifier: Modifier = Modifier,
+    rowModifier: Modifier = Modifier,
+    background: Color = MaterialTheme.colorScheme.surfaceContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    borderStroke: BorderStroke? = null,
+    customShape: Shape? = null,
     defaultContent: @Composable RowScope.() -> Unit,
     expandedContent: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = when (position) {
+    val shape = customShape ?: when (position) {
         PaddedListItemPosition.First -> RoundedCornerShape(
             topStart = 16.dp, topEnd = 16.dp
         )
@@ -572,7 +524,9 @@ fun CustomPaddedExpandableItem(
 
     Surface(
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = background,
+        contentColor = contentColor,
+        border = borderStroke,
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
@@ -580,7 +534,13 @@ fun CustomPaddedExpandableItem(
         Column {
             Row(
                 modifier = Modifier
-                    .clickable { onToggleExpanded() }
+                    .then(
+                        if (rowModifier != Modifier) {
+                            rowModifier
+                        } else {
+                            Modifier.clickable { onToggleExpanded() }
+                        }
+                    )
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = defaultContent)
@@ -600,6 +560,36 @@ fun CustomPaddedExpandableItem(
 
 enum class PaddedListItemPosition {
     First, Middle, Last, Single
+}
+
+fun PaddedListItemPosition.toShape(): RoundedCornerShape = when (this) {
+    PaddedListItemPosition.First -> RoundedCornerShape(
+        topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp
+    )
+
+    PaddedListItemPosition.Last -> RoundedCornerShape(
+        bottomStart = 16.dp, bottomEnd = 16.dp, topStart = 4.dp, topEnd = 4.dp
+    )
+
+    PaddedListItemPosition.Single -> RoundedCornerShape(16.dp)
+    PaddedListItemPosition.Middle -> RoundedCornerShape(4.dp)
+}
+
+internal data class MorphCornerShape(
+    private val from: CornerBasedShape,
+    private val to: CornerBasedShape,
+    private val fraction: Float,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        fun corner(start: CornerSize, stop: CornerSize) =
+            CornerSize(lerp(start.toPx(size, density), stop.toPx(size, density), fraction))
+        return RoundedCornerShape(
+            topStart = corner(from.topStart, to.topStart),
+            topEnd = corner(from.topEnd, to.topEnd),
+            bottomEnd = corner(from.bottomEnd, to.bottomEnd),
+            bottomStart = corner(from.bottomStart, to.bottomStart),
+        ).createOutline(size, layoutDirection, density)
+    }
 }
 
 @Preview(showBackground = true)

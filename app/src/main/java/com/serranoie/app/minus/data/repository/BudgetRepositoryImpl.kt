@@ -5,22 +5,30 @@ import com.serranoie.app.minus.data.local.AppDatabase
 import com.serranoie.app.minus.data.local.dao.ArchivedBudgetDao
 import com.serranoie.app.minus.data.local.dao.BudgetSettingsDao
 import com.serranoie.app.minus.data.local.dao.CategoryDao
+import com.serranoie.app.minus.data.local.dao.PaidRecurrentOccurrenceDao
 import com.serranoie.app.minus.data.local.dao.QueuedTransactionDao
+import com.serranoie.app.minus.data.local.dao.SavingsPocketDao
 import com.serranoie.app.minus.data.local.dao.TransactionDao
 import com.serranoie.app.minus.data.local.entity.ArchivedBudgetEntity
 import com.serranoie.app.minus.data.local.entity.BudgetSettingsEntity
 import com.serranoie.app.minus.data.local.entity.CategoryEntity
+import com.serranoie.app.minus.data.local.entity.PaidRecurrentOccurrenceEntity
 import com.serranoie.app.minus.data.local.entity.QueuedTransactionEntity
+import com.serranoie.app.minus.data.local.entity.SavingsPocketEntity
 import com.serranoie.app.minus.data.local.entity.TransactionEntity
-import com.serranoie.app.minus.domain.calculator.BudgetCalculator
 import com.serranoie.app.minus.domain.model.ArchivedBudget
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetSplitMode
 import com.serranoie.app.minus.domain.model.BudgetState
 import com.serranoie.app.minus.domain.model.Category
+import com.serranoie.app.minus.domain.model.CategoryLimit
+import com.serranoie.app.minus.domain.model.CategoryLimitUnit
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
+import com.serranoie.app.minus.domain.model.RecurrentOccurrenceStatus
 import com.serranoie.app.minus.domain.model.RemainingBudgetStrategy
+import com.serranoie.app.minus.domain.model.SavingsPocket
 import com.serranoie.app.minus.domain.model.Transaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -40,12 +48,14 @@ class BudgetRepositoryImpl @Inject constructor(
     private val archivedBudgetDao: ArchivedBudgetDao,
     private val categoryDao: CategoryDao,
     private val queuedTransactionDao: QueuedTransactionDao,
-    private val budgetCalculator: BudgetCalculator
+    private val paidRecurrentOccurrenceDao: PaidRecurrentOccurrenceDao,
+    private val savingsPocketDao: SavingsPocketDao,
 ) : BudgetRepository {
     private fun TransactionEntity.toDomain(): Transaction = Transaction(
         id = this.id,
         amount = BigDecimal(this.amount),
         comment = this.comment,
+        note = this.note,
         date = LocalDateTime.ofEpochSecond(this.date / 1000, 0, ZoneOffset.UTC),
         createdAt = this.createdAt,
         clientGeneratedId = this.clientGeneratedId,
@@ -65,13 +75,16 @@ class BudgetRepositoryImpl @Inject constructor(
         subscriptionDay = this.subscriptionDay,
         categoryId = this.categoryId,
         isCredit = this.isCredit,
-        isCreditPaid = this.isCreditPaid
+        isCreditPaid = this.isCreditPaid,
+        isAdjustment = this.isAdjustment,
+        pocketId = this.pocketId,
     )
 
     private fun Transaction.toEntity(): TransactionEntity = TransactionEntity(
         id = if (this.id == 0L) 0 else this.id,
         amount = this.amount.toPlainString(),
         comment = this.comment,
+        note = this.note,
         date = this.date!!.toEpochSecond(ZoneOffset.UTC) * 1000,
         createdAt = this.createdAt,
         clientGeneratedId = this.clientGeneratedId,
@@ -82,13 +95,16 @@ class BudgetRepositoryImpl @Inject constructor(
         subscriptionDay = this.subscriptionDay,
         categoryId = this.categoryId,
         isCredit = this.isCredit,
-        isCreditPaid = this.isCreditPaid
+        isCreditPaid = this.isCreditPaid,
+        isAdjustment = this.isAdjustment,
+        pocketId = this.pocketId,
     )
 
     private fun QueuedTransactionEntity.toDomain(): Transaction = Transaction(
         id = this.id,
         amount = BigDecimal(this.amount),
         comment = this.comment,
+        note = this.note,
         date = LocalDateTime.ofEpochSecond(this.date / 1000, 0, ZoneOffset.UTC),
         createdAt = this.createdAt,
         clientGeneratedId = null,
@@ -100,18 +116,21 @@ class BudgetRepositoryImpl @Inject constructor(
         subscriptionDay = null,
         categoryId = this.categoryId,
         isCredit = this.isCredit,
-        isCreditPaid = this.isCreditPaid
+        isCreditPaid = this.isCreditPaid,
+        isAdjustment = this.isAdjustment
     )
 
     private fun Transaction.toQueuedEntity(): QueuedTransactionEntity = QueuedTransactionEntity(
         id = if (this.id == 0L) 0 else this.id,
         amount = this.amount.toPlainString(),
         comment = this.comment,
+        note = this.note,
         date = this.date!!.toEpochSecond(ZoneOffset.UTC) * 1000,
         createdAt = this.createdAt,
         categoryId = this.categoryId,
         isCredit = this.isCredit,
-        isCreditPaid = this.isCreditPaid
+        isCreditPaid = this.isCreditPaid,
+        isAdjustment = this.isAdjustment
     )
 
     private fun BudgetSettingsEntity.toDomain(): BudgetSettings {
@@ -124,6 +143,7 @@ class BudgetRepositoryImpl @Inject constructor(
             daysInPeriod = this.daysInPeriod,
             rollOverEnabled = this.rollOverEnabled,
             rollOverCarryForward = this.rollOverCarryForward,
+            rollOverLimit = this.rollOverLimit?.let { BigDecimal(it) },
             remainingBudgetStrategy = try {
                 RemainingBudgetStrategy.valueOf(this.remainingBudgetStrategy)
             } catch (_: Exception) {
@@ -133,8 +153,9 @@ class BudgetRepositoryImpl @Inject constructor(
             splitMode = try {
                 BudgetSplitMode.valueOf(this.splitMode)
             } catch (_: Exception) {
-                BudgetSplitMode.STATIC
-            }
+                BudgetSplitMode.DYNAMIC
+            },
+            rollOverAppliedDate = this.rollOverAppliedDate?.let { LocalDate.ofEpochDay(it / 86400000) },
         )
         logcat { "toDomain: entity=$this -> domain=$domain" }
         return domain
@@ -151,9 +172,11 @@ class BudgetRepositoryImpl @Inject constructor(
             daysInPeriod = this.daysInPeriod,
             rollOverEnabled = this.rollOverEnabled,
             rollOverCarryForward = this.rollOverCarryForward,
+            rollOverLimit = this.rollOverLimit?.toPlainString(),
             remainingBudgetStrategy = this.remainingBudgetStrategy.name,
             creditCardCutoffDay = this.creditCardCutoffDay,
-            splitMode = this.splitMode.name
+            splitMode = this.splitMode.name,
+            rollOverAppliedDate = this.rollOverAppliedDate?.toEpochDay()?.times(86400000),
         )
         logcat { "toEntity: domain=$this -> entity=$entity" }
         return entity
@@ -165,7 +188,10 @@ class BudgetRepositoryImpl @Inject constructor(
         isHidden = this.isHidden,
         usageCount = this.usageCount,
         lastUsedAt = this.lastUsedAt,
-        createdAt = this.createdAt
+        createdAt = this.createdAt,
+        limit = this.limitAmount?.toBigDecimalOrNull()?.let {
+            CategoryLimit(it, CategoryLimitUnit.from(this.limitUnit))
+        },
     )
 
     private fun Category.toEntity(): CategoryEntity = CategoryEntity(
@@ -174,7 +200,9 @@ class BudgetRepositoryImpl @Inject constructor(
         isHidden = this.isHidden,
         usageCount = this.usageCount,
         lastUsedAt = this.lastUsedAt,
-        createdAt = this.createdAt
+        createdAt = this.createdAt,
+        limitAmount = this.limit?.amount?.toPlainString(),
+        limitUnit = this.limit?.unit?.name,
     )
 
     private fun ArchivedBudgetEntity.toDomain(): ArchivedBudget = ArchivedBudget(
@@ -219,9 +247,11 @@ class BudgetRepositoryImpl @Inject constructor(
             .map { entities -> entities.map { it.toDomain() } }
     }
 
-    override suspend fun addTransaction(transaction: Transaction) {
+    override suspend fun addTransaction(transaction: Transaction): Long =
         transactionDao.insert(transaction.toEntity())
-    }
+
+    override suspend fun addTransactions(transactions: List<Transaction>): List<Long> =
+        appDatabase.withTransaction { transactions.map { transactionDao.insert(it.toEntity()) } }
 
     override suspend fun addQueuedTransaction(transaction: Transaction) {
         queuedTransactionDao.insert(transaction.toQueuedEntity())
@@ -231,6 +261,35 @@ class BudgetRepositoryImpl @Inject constructor(
         val rowId = transactionDao.insertIgnore(transaction.toEntity())
         return rowId != -1L
     }
+
+    override suspend fun addPocketWithdrawal(transaction: Transaction): Boolean {
+        val pocketId = transaction.pocketId ?: return false
+        return appDatabase.withTransaction {
+            if (!savingsPocketDao.exists(pocketId) || transaction.amount.abs() > pocketBalance(pocketId)) {
+                false
+            } else {
+                transactionDao.insert(transaction.toEntity())
+                true
+            }
+        }
+    }
+
+    override suspend fun addPocketDeposit(transaction: Transaction): Boolean {
+        val pocketId = transaction.pocketId ?: return false
+        return appDatabase.withTransaction {
+            when {
+                !savingsPocketDao.exists(pocketId) -> false
+                transactionDao.insertIgnore(transaction.toEntity()) != -1L -> true
+                else -> transaction.clientGeneratedId
+                    ?.let { transactionDao.getByClientGeneratedId(it) }
+                    ?.let { it.pocketId == pocketId && BigDecimal(it.amount).compareTo(transaction.amount) == 0 }
+                    ?: false
+            }
+        }
+    }
+
+    private suspend fun pocketBalance(pocketId: Long): BigDecimal =
+        transactionDao.getByPocketId(pocketId).sumOf { BigDecimal(it.amount) }
 
     override suspend fun updateTransaction(transaction: Transaction) {
         transactionDao.update(transaction.toEntity())
@@ -258,6 +317,39 @@ class BudgetRepositoryImpl @Inject constructor(
         transactionDao.insertAllOrReplace(entities)
     }
 
+    override suspend fun replaceAllTransactions(
+        transactions: List<Transaction>,
+        paidOccurrences: List<PaidRecurrentOccurrence>,
+        pockets: List<SavingsPocket>,
+    ) {
+        appDatabase.withTransaction {
+            transactionDao.deleteAll()
+            paidRecurrentOccurrenceDao.deleteAll()
+            savingsPocketDao.deleteAll()
+            pockets.forEach { savingsPocketDao.upsert(it.toEntity()) }
+            val (fresh, reusable) = transactions.partition { it.id == 0L }
+            transactionDao.insertAllOrReplace(reusable.map { it.toEntity() })
+            val restoredIds = reusable.associate { it.id to it.id }.toMutableMap()
+            fresh.forEach { transaction ->
+                val generatedId = transactionDao.insertOrReplace(transaction.toEntity())
+                // Multiple fresh rows share id 0, so an occurrence cannot identify one of them.
+                if (fresh.size == 1) restoredIds[0L] = generatedId
+            }
+            val occurrenceEntities = paidOccurrences.map {
+                val transactionId = requireNotNull(restoredIds[it.transactionId]) {
+                    "Paid occurrence references a missing or ambiguous transaction: ${it.transactionId}"
+                }
+                require(transactionId > 0L) { "Paid occurrence requires a persisted transaction ID" }
+                PaidRecurrentOccurrenceEntity(
+                    transactionId = transactionId,
+                    occurrenceDateEpochDay = it.occurrenceDate.toEpochDay(),
+                    status = it.status.name,
+                )
+            }
+            paidRecurrentOccurrenceDao.insertAll(occurrenceEntities)
+        }
+    }
+
     override suspend fun existsTransactionByClientGeneratedId(clientGeneratedId: String): Boolean {
         return transactionDao.existsByClientGeneratedId(clientGeneratedId)
     }
@@ -268,6 +360,7 @@ class BudgetRepositoryImpl @Inject constructor(
 
     override suspend fun deleteTransaction(transaction: Transaction) {
         transactionDao.delete(transaction.toEntity())
+        paidRecurrentOccurrenceDao.deleteAllForTransaction(transaction.id)
     }
 
     override fun getSpentForDate(date: LocalDate): Flow<BigDecimal> {
@@ -304,24 +397,12 @@ class BudgetRepositoryImpl @Inject constructor(
         return transactionDao.getTransactionById(transactionId)?.toDomain()
     }
 
-    override fun calculateBudgetState(
-        settings: BudgetSettings,
-        currentDate: LocalDate
-    ): Flow<BudgetState> {
-        val periodEnd = when (settings.period) {
-            BudgetPeriod.DAILY -> settings.startDate
-            BudgetPeriod.WEEKLY -> settings.startDate.plusWeeks(1)
-            BudgetPeriod.BIWEEKLY -> settings.startDate.plusWeeks(2)
-            BudgetPeriod.MONTHLY -> settings.startDate.plusMonths(1)
-        }
-
-        return getTransactionsForPeriod(settings.startDate, periodEnd).map { transactions ->
-            budgetCalculator.calculate(settings, transactions, currentDate)
-        }
-    }
-
     override fun getActiveCategories(): Flow<List<Category>> {
         return categoryDao.getActiveCategories().map { entities -> entities.map { it.toDomain() } }
+    }
+
+    override fun getAllCategories(): Flow<List<Category>> {
+        return categoryDao.getAllCategories().map { entities -> entities.map { it.toDomain() } }
     }
 
     override suspend fun findOrCreateCategory(name: String): Category {
@@ -349,12 +430,25 @@ class BudgetRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun createCategory(name: String) {
+        val existing = categoryDao.getCategoryByName(name)
+        if (existing == null) {
+            categoryDao.insertCategory(CategoryEntity(name = name, usageCount = 0))
+        } else if (existing.isHidden) {
+            categoryDao.unhideCategory(name)
+        }
+    }
+
     override suspend fun hideCategory(name: String) {
         categoryDao.hideCategory(name)
     }
 
     override suspend fun incrementCategoryUsage(name: String) {
         categoryDao.incrementUsage(name)
+    }
+
+    override suspend fun setCategoryLimit(name: String, limit: CategoryLimit?) {
+        categoryDao.setLimit(name, limit?.amount?.toPlainString(), limit?.unit?.name)
     }
 
     override suspend fun getPeriodCount(): Int {
@@ -375,6 +469,39 @@ class BudgetRepositoryImpl @Inject constructor(
         transactionDao.markTransactionAsPaid(transactionId)
     }
 
+    override fun getPaidRecurrentOccurrences(): Flow<Set<PaidRecurrentOccurrence>> {
+        return paidRecurrentOccurrenceDao.getAllPaidOccurrences().map { entities ->
+            entities.map {
+                PaidRecurrentOccurrence(
+                    transactionId = it.transactionId,
+                    occurrenceDate = LocalDate.ofEpochDay(it.occurrenceDateEpochDay),
+                    status = runCatching { RecurrentOccurrenceStatus.valueOf(it.status) }
+                        .getOrDefault(RecurrentOccurrenceStatus.PAID),
+                )
+            }.toSet()
+        }
+    }
+
+    override suspend fun markRecurrentOccurrencePaid(
+        transactionId: Long,
+        occurrenceDate: LocalDate,
+        status: RecurrentOccurrenceStatus,
+    ) {
+        paidRecurrentOccurrenceDao.markPaid(
+            PaidRecurrentOccurrenceEntity(
+                transactionId = transactionId,
+                occurrenceDateEpochDay = occurrenceDate.toEpochDay(),
+                status = status.name,
+            )
+        )
+    }
+
+    override suspend fun getPaidOccurrenceDatesFor(transactionId: Long): Set<LocalDate> {
+        return paidRecurrentOccurrenceDao.getPaidOccurrenceDatesFor(transactionId)
+            .map { LocalDate.ofEpochDay(it) }
+            .toSet()
+    }
+
     override fun getArchivedBudgets(): Flow<List<ArchivedBudget>> {
         return archivedBudgetDao.getAllArchivedBudgets().map { entities ->
             entities.map { it.toDomain() }
@@ -384,6 +511,13 @@ class BudgetRepositoryImpl @Inject constructor(
     override suspend fun upsertArchivedBudgets(archivedBudgets: List<ArchivedBudget>) {
         val entities = archivedBudgets.map { it.toEntity() }
         archivedBudgetDao.insertAll(entities)
+    }
+
+    override suspend fun replaceAllArchivedBudgets(archivedBudgets: List<ArchivedBudget>) {
+        appDatabase.withTransaction {
+            archivedBudgetDao.deleteAll()
+            archivedBudgetDao.insertAll(archivedBudgets.map { it.toEntity() })
+        }
     }
 
     override suspend fun archiveCurrentPeriod(
@@ -405,6 +539,43 @@ class BudgetRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteArchivedBudget(periodId: Long) {
-        archivedBudgetDao.deleteById(periodId)
+        appDatabase.withTransaction {
+            transactionDao.deleteOneTimeByPeriodId(periodId)
+            archivedBudgetDao.deleteById(periodId)
+        }
     }
+
+    override fun getSavingsPockets(): Flow<List<SavingsPocket>> =
+        savingsPocketDao.getAll().map { entities ->
+            entities.map { entity ->
+                SavingsPocket(
+                    id = entity.id,
+                    name = entity.name,
+                    target = entity.targetAmount?.toBigDecimalOrNull(),
+                    targetDate = entity.targetEpochDay?.let(LocalDate::ofEpochDay),
+                    createdAt = entity.createdAt,
+                )
+            }
+        }
+
+    override suspend fun saveSavingsPocket(pocket: SavingsPocket): Long =
+        savingsPocketDao.upsert(pocket.toEntity())
+
+    private fun SavingsPocket.toEntity() = SavingsPocketEntity(
+        id = id,
+        name = name,
+        targetAmount = target?.toPlainString(),
+        targetEpochDay = targetDate?.toEpochDay(),
+        createdAt = createdAt,
+    )
+
+    override suspend fun deleteSavingsPocket(pocketId: Long): Boolean =
+        appDatabase.withTransaction {
+            if (pocketBalance(pocketId).signum() != 0) {
+                false
+            } else {
+                savingsPocketDao.deleteById(pocketId)
+                true
+            }
+        }
 }

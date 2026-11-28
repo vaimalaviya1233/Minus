@@ -16,6 +16,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven("https://jitpack.io") {
+            content { includeGroup("cz.adaptech.tesseract4android") }
+        }
     }
 }
 
@@ -25,3 +28,4 @@ if (providers.gradleProperty("minus.includeWearModule").orNull != "false") {
 	include(":wear")
 }
 include(":sync-contract")
+include(":island-sdk")

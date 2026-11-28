@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,7 @@ fun UpcomingRecurrentItemRow(
     onEdit: () -> Unit = {},
     onDelete: () -> Unit = {},
     onMarkAsPaid: () -> Unit = {},
+    onSkip: (() -> Unit)? = null,
     readOnly: Boolean = false,
     modifier: Modifier = Modifier,
     customShape: androidx.compose.ui.graphics.Shape? = null,
@@ -99,7 +101,6 @@ fun UpcomingRecurrentItemRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = tween(durationMillis = 200))
     ) {
         CustomPaddedListItem(
             onClick = onClick,
@@ -111,7 +112,7 @@ fun UpcomingRecurrentItemRow(
             AnimatedContent(
                 targetState = isExpanded,
                 transitionSpec = {
-                    (fadeIn(animationSpec = tween(150, delayMillis = 50)) togetherWith
+                    (fadeIn(animationSpec = tween(150)) togetherWith
                             fadeOut(animationSpec = tween(50)))
                 },
                 label = "header_content",
@@ -124,6 +125,7 @@ fun UpcomingRecurrentItemRow(
                         onEdit = onEdit,
                         onDelete = onDelete,
                         onMarkAsPaid = onMarkAsPaid,
+                        onSkip = onSkip,
                         readOnly = readOnly,
                         onClick = onClick,
                         sharedTransitionScope = sharedTransitionScope,
@@ -137,12 +139,15 @@ fun UpcomingRecurrentItemRow(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val isIncome = transaction.amount < java.math.BigDecimal.ZERO
+                        val displayName = transaction.comment.ifEmpty {
+                            stringResource(if (isIncome) R.string.expense_item_unnamed_income else R.string.expense_item_unnamed_expense)
+                        }
+                        val isDueTodayBadge = daysUntil == 0L && !(transaction.isCredit && creditCardCutoffDay != null)
+
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = transaction.comment.ifEmpty {
-                                        stringResource(if (isIncome) R.string.expense_item_unnamed_income else R.string.expense_item_unnamed_expense)
-                                    },
+                                    text = displayName,
                                     style = MaterialTheme.typography.titleMediumCondensed.copy(
                                         fontStyle = if (transaction.isCredit) FontStyle.Italic else FontStyle.Normal
                                     ),
@@ -180,11 +185,16 @@ fun UpcomingRecurrentItemRow(
                                     }
                                 }
                             }
-                            Text(
-                                text = daysText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f * alpha)
-                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            if (isDueTodayBadge) {
+                                StatusBadge(text = daysText, color = MinusTheme.budgetStatus.notGood)
+                            } else {
+                                Text(
+                                    text = daysText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f * alpha)
+                                )
+                            }
                         }
 
                         Text(
@@ -220,7 +230,7 @@ fun UpcomingRecurrentItemRow(
     }
 }
 
-@Preview
+@Preview(name = "In 3 days", showBackground = true)
 @Composable
 private fun UpcomingRecurrentItemRowPreview() {
     MinusTheme {
@@ -235,6 +245,34 @@ private fun UpcomingRecurrentItemRowPreview() {
                     isRecurrent = true,
                 ),
                 nextChargeDate = LocalDate.now().plusDays(3),
+                isInCurrentPeriod = true
+            ),
+            currencyFormat = NumberFormat.getCurrencyInstance(Locale.US),
+            position = PaddedListItemPosition.Single,
+            isOutOfPeriod = false,
+            onClick = {},
+            sharedTransitionScope = null,
+            animatedVisibilityScope = null,
+        )
+    }
+}
+
+/** [daysUntil] == 0 — the plain (non credit-cutoff) path that earns the "Today" badge. */
+@Preview(name = "Due today", showBackground = true)
+@Composable
+private fun UpcomingRecurrentItemRowDueTodayPreview() {
+    MinusTheme {
+        UpcomingRecurrentItemRow(
+            item = UpcomingRecurrentItem(
+                transaction = Transaction(
+                    id = 2L,
+                    amount = java.math.BigDecimal("9.99"),
+                    comment = "Spotify",
+                    date = LocalDateTime.now(),
+                    isDeleted = false,
+                    isRecurrent = true,
+                ),
+                nextChargeDate = LocalDate.now(),
                 isInCurrentPeriod = true
             ),
             currencyFormat = NumberFormat.getCurrencyInstance(Locale.US),

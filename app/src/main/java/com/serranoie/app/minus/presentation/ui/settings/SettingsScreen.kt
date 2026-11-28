@@ -12,6 +12,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.serranoie.app.minus.presentation.ui.settings.csv.CsvImportPreviewDialog
 import com.serranoie.app.minus.presentation.ui.settings.csv.CsvTransferEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 
@@ -20,10 +21,12 @@ fun SettingsScreen(
     onNavigateToBugReport: () -> Unit,
     onNavigateToChangelog: () -> Unit = {},
     onNavigateToAppearance: () -> Unit = {},
+    onNavigateToFeatureLab: () -> Unit = {},
     onNavigateBack: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val importDialog by viewModel.importDialog.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -72,16 +75,14 @@ fun SettingsScreen(
         }
     }
 
+    CsvImportPreviewDialog(
+        dialog = importDialog,
+        onConfirm = viewModel::onConfirmImport,
+        onDismiss = viewModel::onDismissImport,
+    )
+
     Settings(
         isCensored = uiState.isCensored,
-        isCreditQuickToggleFeatureEnabled = uiState.isCreditQuickToggleEnabled,
-        showPastTransactions = uiState.showPastTransactions,
-        isCategoryPickerDirectPopupEnabled = uiState.isCategoryPickerDirectPopupEnabled,
-        isCategoryGridModeEnabled = uiState.isCategoryGridModeEnabled,
-        onCategoryPickerDirectPopupFeatureToggle = viewModel::onCategoryPickerDirectPopupFeatureToggle,
-        onCategoryGridModeToggle = viewModel::onCategoryGridModeToggle,
-        onShowPastTransactionsToggle = viewModel::onShowPastTransactionsToggle,
-        recurrentPaymentsViewMode = uiState.recurrentPaymentsViewMode,
         notificationHour = uiState.notificationHour,
         notificationMinute = uiState.notificationMinute,
         recurrentNotificationHour = uiState.recurrentNotificationHour,
@@ -89,8 +90,7 @@ fun SettingsScreen(
         exactAlarmEnabled = uiState.exactAlarmEnabled,
         notificationPermissionGranted = uiState.notificationPermissionGranted,
         onCensorModeToggle = viewModel::onCensorModeToggle,
-        onCreditQuickToggleFeatureToggle = viewModel::onCreditQuickToggleFeatureToggle,
-        onRecurrentPaymentsViewModeChange = viewModel::onRecurrentPaymentsViewModeChange,
+        onNavigateToFeatureLab = onNavigateToFeatureLab,
         onNotificationTimeChange = viewModel::onNotificationTimeChange,
         onRecurrentNotificationTimeChange = viewModel::onRecurrentNotificationTimeChange,
         onOpenExactAlarmSettings = viewModel::onOpenExactAlarmSettings,
@@ -102,6 +102,11 @@ fun SettingsScreen(
         onPeriodMappingModeChange = viewModel::onPeriodMappingModeChange,
         savingsPreferences = uiState.savingsPreferences,
         onSavingsPreferencesChange = viewModel::onSavingsPreferencesChange,
+        savingsReminderEnabled = uiState.savingsReminderEnabled,
+        onSavingsReminderToggle = viewModel::onSavingsReminderToggle,
+        categories = uiState.categories,
+        currencyCode = uiState.currencyCode,
+        onSetCategoryLimit = viewModel::onSetCategoryLimit,
         onExportCsv = viewModel::onExportCsv,
         onImportCsv = viewModel::onImportCsv,
         onResetTutorial = viewModel::onResetTutorial,

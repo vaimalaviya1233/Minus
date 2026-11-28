@@ -13,8 +13,12 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.serranoie.app.minus.data.repository.BudgetRepository
 import com.serranoie.app.minus.data.repository.SettingsRepository
+import com.serranoie.app.minus.domain.calculator.savingsReminderTriggerAt
+import com.serranoie.app.minus.domain.model.CreditCard
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.Transaction
+import com.serranoie.app.minus.domain.model.calculatePaymentDueDate
+import com.serranoie.app.minus.domain.time.CalendarSystem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +54,12 @@ class NotificationScheduler @Inject constructor(
         private const val MIDNIGHT_ALARM_REQUEST_CODE = 5002
         const val ACTION_MIDNIGHT_PERIOD_CHECK =
             "com.serranoie.app.minus.action.MIDNIGHT_PERIOD_CHECK"
+        private const val MAX_OCCURRENCE_LOOKUP_ITERATIONS = 500
+        const val CREDIT_CUTOFF_REMINDER_DAYS = 3L
+        const val UPCOMING_REMINDER_LEAD_DAYS = 3L
+        private const val CREDIT_CUTOFF_WORK_NAME = "credit_cutoff_reminder"
+        private const val SAVINGS_REMINDER_WORK_NAME = "savings_reminder"
+        private const val MAX_CREDIT_CUTOFF_LOOKAHEAD_MONTHS = 24L
     }
 
     private val workManager by lazy { WorkManager.getInstance(context) }
@@ -57,6 +67,8 @@ class NotificationScheduler @Inject constructor(
 
     fun initializeNotifications() {
         scheduleAllRecurrentExpenseNotifications()
+        scheduleCreditCutoffReminder()
+        scheduleSavingsReminder()
         checkAndReschedulePeriodEndNotification()
         scheduleMidnightPeriodCheck()
     }
@@ -228,10 +240,11 @@ class NotificationScheduler @Inject constructor(
     fun cancelRecurrentExpenseNotification(transaction: Transaction) {
         val workName = recurrentWorkName(transaction)
         workManager.cancelUniqueWork(workName)
+        workManager.cancelUniqueWork(upcomingWorkName(transaction))
         logcat { "Cancelled recurrent notification work: workName=$workName transactionId=${transaction.id}" }
     }
 
-    private fun scheduleRecurrentExpenseNotification(
+    private suspend fun scheduleRecurrentExpenseNotification(
         transaction: Transaction,
         notificationTime: Pair<Int, Int>,
     ) {
@@ -240,8 +253,11 @@ class NotificationScheduler @Inject constructor(
             return
         }
 
+        val stableId = transaction.sourceTransactionId ?: transaction.id
+        val paidDates = budgetRepository.getPaidOccurrenceDatesFor(stableId)
+
         val nextRunDateTime =
-            nextOccurrenceDateTime(transaction, LocalDateTime.now(), notificationTime) ?: run {
+            nextOccurrenceDateTime(transaction, LocalDateTime.now(), notificationTime, paidDates) ?: run {
                 cancelRecurrentExpenseNotification(transaction)
                 logcat { "No future recurrent notification to schedule for transactionId=${transaction.id}" }
                 return
@@ -277,6 +293,40 @@ class NotificationScheduler @Inject constructor(
             ExistingWorkPolicy.REPLACE,
             workRequest
         )
+
+        scheduleUpcomingReminder(transaction, notificationTime, paidDates)
+    }
+
+    private fun scheduleUpcomingReminder(
+        transaction: Transaction,
+        notificationTime: Pair<Int, Int>,
+        paidDates: Set<LocalDate>,
+    ) {
+        val now = LocalDateTime.now()
+        val workName = upcomingWorkName(transaction)
+        val reminderDateTime = nextOccurrenceDateTime(
+            transaction, now, notificationTime, paidDates, leadDays = UPCOMING_REMINDER_LEAD_DAYS,
+        ) ?: run {
+            workManager.cancelUniqueWork(workName)
+            logcat { "No future upcoming reminder to schedule for transactionId=${transaction.id}" }
+            return
+        }
+        val occurrenceDate = reminderDateTime.toLocalDate().plusDays(UPCOMING_REMINDER_LEAD_DAYS)
+        val initialDelay = Duration.between(now, reminderDateTime).toMillis().coerceAtLeast(0L)
+        logcat {
+            "Scheduling upcoming recurrent reminder: transactionId=${transaction.id} occurrenceDate=$occurrenceDate reminderDateTime=$reminderDateTime initialDelayMs=$initialDelay workName=$workName policy=REPLACE"
+        }
+        val workRequest = OneTimeWorkRequestBuilder<RecurrentExpenseNotificationWorker>()
+            .setInputData(
+                workDataOf(
+                    RecurrentExpenseNotificationWorker.KEY_TRANSACTION_ID to transaction.id,
+                    RecurrentExpenseNotificationWorker.KEY_UPCOMING_OCCURRENCE_EPOCH_DAY to occurrenceDate.toEpochDay(),
+                )
+            )
+            .setInitialDelay(initialDelay, TimeUnit.MILLISECONDS)
+            .addTag(RecurrentExpenseNotificationWorker.TAG_RECURRENT_NOTIFICATION)
+            .build()
+        workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, workRequest)
     }
 
     private fun recurrentWorkName(transaction: Transaction): String {
@@ -284,47 +334,76 @@ class NotificationScheduler @Inject constructor(
         return "${RecurrentExpenseNotificationWorker.WORK_NAME}_$stableId"
     }
 
-    private fun nextOccurrenceDateTime(
+    private fun upcomingWorkName(transaction: Transaction): String {
+        val stableId = transaction.sourceTransactionId ?: transaction.id
+        return "${RecurrentExpenseNotificationWorker.WORK_NAME}_upcoming_$stableId"
+    }
+
+    internal fun nextOccurrenceDateTime(
         transaction: Transaction,
         now: LocalDateTime,
         notificationTime: Pair<Int, Int>,
+        paidDates: Set<LocalDate> = emptySet(),
+        leadDays: Long = 0L,
+        calendar: CalendarSystem = CalendarSystem.current(),
     ): LocalDateTime? {
         val startDate = transaction.date?.toLocalDate() ?: return null
         val frequency = transaction.recurrentFrequency ?: return null
         val endDate = transaction.recurrentEndDate?.toLocalDate()
+        val billingDay = transaction.subscriptionDay ?: calendar.dayOfMonth(startDate)
+
+        if (frequency == RecurrentFrequency.ONCE) {
+            val trigger = LocalDateTime.of(
+                startDate.minusDays(leadDays),
+                LocalTime.of(notificationTime.first, notificationTime.second),
+            )
+            return trigger.takeIf { it.isAfter(now) && !paidDates.contains(startDate) }
+        }
+
+        fun advance(from: LocalDate): LocalDate = when (frequency) {
+            RecurrentFrequency.WEEKLY, RecurrentFrequency.ONCE -> from.plusWeeks(1)
+            RecurrentFrequency.BIWEEKLY -> from.plusWeeks(2)
+            RecurrentFrequency.MONTHLY -> nextMonthlyOccurrence(
+                startDate = startDate,
+                today = from.plusDays(1),
+                subscriptionDay = billingDay,
+                calendar = calendar,
+            )
+        }
+
         var occurrenceDate = when (frequency) {
-            RecurrentFrequency.WEEKLY -> nextSteppedOccurrence(startDate, now.toLocalDate(), 7)
+            RecurrentFrequency.WEEKLY, RecurrentFrequency.ONCE -> nextSteppedOccurrence(startDate, now.toLocalDate(), 7)
             RecurrentFrequency.BIWEEKLY -> nextSteppedOccurrence(startDate, now.toLocalDate(), 14)
             RecurrentFrequency.MONTHLY -> nextMonthlyOccurrence(
                 startDate = startDate,
                 today = now.toLocalDate(),
-                subscriptionDay = transaction.subscriptionDay ?: startDate.dayOfMonth,
+                subscriptionDay = billingDay,
+                calendar = calendar,
             )
         }
         var triggerDateTime = LocalDateTime.of(
-            occurrenceDate,
+            occurrenceDate.minusDays(leadDays),
             LocalTime.of(notificationTime.first, notificationTime.second)
         )
-        if (!triggerDateTime.isAfter(now)) {
-            occurrenceDate = when (frequency) {
-                RecurrentFrequency.WEEKLY -> occurrenceDate.plusWeeks(1)
-                RecurrentFrequency.BIWEEKLY -> occurrenceDate.plusWeeks(2)
-                RecurrentFrequency.MONTHLY -> nextMonthlyOccurrence(
-                    startDate = startDate,
-                    today = occurrenceDate.plusDays(1),
-                    subscriptionDay = transaction.subscriptionDay ?: startDate.dayOfMonth,
-                )
-            }
+
+        var iterations = 0
+        while ((!triggerDateTime.isAfter(now) || paidDates.contains(occurrenceDate)) &&
+            iterations < MAX_OCCURRENCE_LOOKUP_ITERATIONS
+        ) {
+            occurrenceDate = advance(occurrenceDate)
             triggerDateTime = LocalDateTime.of(
-                occurrenceDate,
+                occurrenceDate.minusDays(leadDays),
                 LocalTime.of(notificationTime.first, notificationTime.second)
             )
+            iterations++
         }
+
         if (endDate != null && occurrenceDate.isAfter(endDate)) return null
+        if (paidDates.contains(occurrenceDate)) return null
         return triggerDateTime
     }
 
-    private fun nextSteppedOccurrence(
+    internal fun nextSteppedOccurrence(
         startDate: LocalDate,
         today: LocalDate,
         stepDays: Long
@@ -335,18 +414,94 @@ class NotificationScheduler @Inject constructor(
         return startDate.plusDays(steps * stepDays)
     }
 
-    private fun nextMonthlyOccurrence(
+    internal fun nextMonthlyOccurrence(
         startDate: LocalDate,
         today: LocalDate,
         subscriptionDay: Int,
+        calendar: CalendarSystem = CalendarSystem.current(),
     ): LocalDate {
-        var candidate = today.withDayOfMonth(subscriptionDay.coerceIn(1, today.lengthOfMonth()))
+        var candidate = calendar.withDayOfMonth(today, subscriptionDay)
         if (candidate.isBefore(today)) {
-            val nextMonth = today.plusMonths(1)
-            candidate =
-                nextMonth.withDayOfMonth(subscriptionDay.coerceIn(1, nextMonth.lengthOfMonth()))
+            candidate = calendar.withDayOfMonth(calendar.plusMonths(today, 1), subscriptionDay)
         }
         return if (candidate.isBefore(startDate)) startDate else candidate
+    }
+
+    fun scheduleCreditCutoffReminder() {
+        scope.launch {
+            try {
+                val cutoffDay = budgetRepository.getBudgetSettingsSync()?.creditCardCutoffDay
+                if (cutoffDay == null) {
+                    workManager.cancelUniqueWork(CREDIT_CUTOFF_WORK_NAME)
+                    logcat { "No credit card cutoff day configured, credit cutoff reminder cancelled" }
+                    return@launch
+                }
+                val now = LocalDateTime.now()
+                val triggerDateTime =
+                    nextCreditCutoffReminderDateTime(cutoffDay, now, getRecurrentNotificationTime())
+                val initialDelay = Duration.between(now, triggerDateTime).toMillis().coerceAtLeast(0L)
+                logcat {
+                    "Scheduling credit cutoff reminder: cutoffDay=$cutoffDay triggerDateTime=$triggerDateTime initialDelayMs=$initialDelay workName=$CREDIT_CUTOFF_WORK_NAME policy=REPLACE"
+                }
+                val workRequest = OneTimeWorkRequestBuilder<RecurrentExpenseNotificationWorker>()
+                    .setInputData(
+                        workDataOf(RecurrentExpenseNotificationWorker.KEY_CREDIT_CUTOFF_REMINDER to true)
+                    )
+                    .setInitialDelay(initialDelay, TimeUnit.MILLISECONDS)
+                    .addTag(RecurrentExpenseNotificationWorker.TAG_RECURRENT_NOTIFICATION)
+                    .build()
+                workManager.enqueueUniqueWork(CREDIT_CUTOFF_WORK_NAME, ExistingWorkPolicy.REPLACE, workRequest)
+            } catch (e: Exception) {
+                logcat { "Error scheduling credit cutoff reminder\n${e.asLog()}" }
+            }
+        }
+    }
+
+    fun scheduleSavingsReminder() {
+        scope.launch {
+            try {
+                val settings = settingsRepository.getSettings()
+                val budget = budgetRepository.getBudgetSettingsSync()
+                val now = LocalDateTime.now()
+                val trigger = budget?.takeIf { settings.savingsReminderEnabled }?.let {
+                    savingsReminderTriggerAt(
+                        it.startDate,
+                        LocalTime.of(settings.notificationHour, settings.notificationMinute),
+                        now,
+                    )
+                }
+                if (trigger == null) {
+                    workManager.cancelUniqueWork(SAVINGS_REMINDER_WORK_NAME)
+                    logcat { "Savings reminder off or period already started, work cancelled" }
+                    return@launch
+                }
+                val initialDelay = Duration.between(now, trigger).toMillis().coerceAtLeast(0L)
+                logcat { "Scheduling savings reminder: trigger=$trigger initialDelayMs=$initialDelay" }
+                val workRequest = OneTimeWorkRequestBuilder<SavingsReminderWorker>()
+                    .setInitialDelay(initialDelay, TimeUnit.MILLISECONDS)
+                    .addTag(RecurrentExpenseNotificationWorker.TAG_RECURRENT_NOTIFICATION)
+                    .build()
+                workManager.enqueueUniqueWork(SAVINGS_REMINDER_WORK_NAME, ExistingWorkPolicy.REPLACE, workRequest)
+            } catch (e: Exception) {
+                logcat { "Error scheduling savings reminder\n${e.asLog()}" }
+            }
+        }
+    }
+
+    internal fun nextCreditCutoffReminderDateTime(
+        cutoffDay: Int,
+        now: LocalDateTime,
+        notificationTime: Pair<Int, Int>,
+        calendar: CalendarSystem = CalendarSystem.current(),
+    ): LocalDateTime {
+        val card = CreditCard(cutoffDay = cutoffDay)
+        val time = LocalTime.of(notificationTime.first, notificationTime.second)
+        return (0L..MAX_CREDIT_CUTOFF_LOOKAHEAD_MONTHS).asSequence()
+            .map { monthsAhead ->
+                val dueDate = calculatePaymentDueDate(card, calendar.plusMonths(now.toLocalDate(), monthsAhead), calendar)
+                LocalDateTime.of(dueDate.minusDays(CREDIT_CUTOFF_REMINDER_DAYS), time)
+            }
+            .first { it.isAfter(now) }
     }
 
     fun runRecurrentExpenseCheckNow() {

@@ -4,32 +4,40 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.serranoie.app.minus.data.repository.BudgetRepository
 import com.serranoie.app.minus.data.repository.SettingsRepository
+import com.serranoie.app.minus.domain.calculator.SavingsPocketStatus
+import com.serranoie.app.minus.domain.calculator.pocketEntry
+import com.serranoie.app.minus.domain.calculator.pocketStatuses
 import com.serranoie.app.minus.domain.model.ArchivedBudget
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetState
 import com.serranoie.app.minus.domain.model.Category
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
+import com.serranoie.app.minus.domain.model.RecurrentOccurrenceStatus
+import com.serranoie.app.minus.domain.model.SavingsPocket
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.domain.model.UserSettings
 import com.serranoie.app.minus.domain.usecase.ClearEarlyFinishStateUseCase
 import com.serranoie.app.minus.domain.usecase.ObserveCurrentPeriodBoundaryUseCase
 import com.serranoie.app.minus.domain.usecase.PersistBudgetSettingsUseCase
 import com.serranoie.app.minus.presentation.ui.budget.BudgetStateCalculator
-import com.serranoie.app.minus.presentation.ui.history.calculateNextChargeDate
-import com.serranoie.app.minus.presentation.ui.history.getRecurringChargesInPeriod
+import com.serranoie.app.minus.presentation.ui.history.splitRecurringAndOneTime
+import com.serranoie.app.minus.presentation.util.ErrorLogRecorder
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import logcat.logcat
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
-import java.time.LocalTime
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Date
 import javax.inject.Inject
@@ -48,11 +56,13 @@ data class AnalyticsUiState(
     val rolloverAmount: BigDecimal = BigDecimal.ZERO,
     val rolloverCarryForward: Boolean = false,
     val graphGranularity: GraphGranularity = GraphGranularity.DAYS,
+    val pockets: List<SavingsPocketStatus> = emptyList(),
 )
 
 sealed interface AnalyticsUiEffect {
     data object NavigateToMainWithWallet : AnalyticsUiEffect
     data object NavigateToMain : AnalyticsUiEffect
+    data object PocketActionFailed : AnalyticsUiEffect
 }
 
 @HiltViewModel
@@ -63,6 +73,7 @@ class AnalyticsViewModel @Inject constructor(
     private val observeCurrentPeriodBoundaryUseCase: ObserveCurrentPeriodBoundaryUseCase,
     private val clearEarlyFinishStateUseCase: ClearEarlyFinishStateUseCase,
     private val persistBudgetSettingsUseCase: PersistBudgetSettingsUseCase,
+    private val errorLogRecorder: ErrorLogRecorder,
 ) : ViewModel() {
 
     private val _selectedPeriodId = MutableStateFlow<Long?>(null)
@@ -77,60 +88,80 @@ class AnalyticsViewModel @Inject constructor(
         settingsRepository.observeSettings().distinctUntilChanged(),
         settingsRepository.observeCurrentPeriodRollover().distinctUntilChanged(),
         _granularity,
-        _selectedPeriodId
+        _selectedPeriodId,
+        budgetRepository.getAllCategories().distinctUntilChanged(),
+        budgetRepository.getPaidRecurrentOccurrences().distinctUntilChanged(),
+        budgetRepository.getSavingsPockets().distinctUntilChanged(),
     ) { args: Array<Any?> ->
-        val settings = args[0] as BudgetSettings?
-        val transactions = args[1] as List<Transaction>
-        val categories = args[2] as List<Category>
-        val archives = args[3] as List<ArchivedBudget>
-        val periodBoundary = args[4] as Pair<Long, Long>
-        val userSettings = args[5] as UserSettings
-        val rollover = args[6] as Pair<BigDecimal, Boolean>
-        val granularity = args[7] as GraphGranularity
-        val selectedPeriodId = args[8] as Long?
+        try {
+            val settings = args[0] as BudgetSettings?
+            val transactions = args[1] as List<Transaction>
+            val categories = args[2] as List<Category>
+            val archives = args[3] as List<ArchivedBudget>
+            val periodBoundary = args[4] as Pair<Long, Long>
+            val userSettings = args[5] as UserSettings
+            val rollover = args[6] as Pair<BigDecimal, Boolean>
+            val granularity = args[7] as GraphGranularity
+            val selectedPeriodId = args[8] as Long?
+            val allCategories = args[9] as List<Category>
+            val paidOccurrences = args[10] as Set<PaidRecurrentOccurrence>
+            val pockets = args[11] as List<SavingsPocket>
 
-        val currentPeriodId = periodBoundary.second
-        val reconstructedArchives = reconstructHistory(transactions, archives, settings)
-        val allArchives = (archives + reconstructedArchives).distinctBy { it.periodId }
-            .sortedByDescending { it.startDate }
+            val currentPeriodId = periodBoundary.second
+            val liveArchives = archives.map { it.withLiveSpentAmount(transactions, paidOccurrences) }
+            val reconstructedArchives = reconstructHistory(transactions, liveArchives, settings, paidOccurrences)
+            val allArchives = (liveArchives + reconstructedArchives).distinctBy { it.periodId }
+                .sortedByDescending { it.startDate }
 
-        val displayState = if (selectedPeriodId != null && selectedPeriodId != currentPeriodId) {
-            buildHistoricalDisplayState(
-                periodId = selectedPeriodId,
+            val displayState = if (selectedPeriodId != null && selectedPeriodId != currentPeriodId) {
+                buildHistoricalDisplayState(
+                    periodId = selectedPeriodId,
+                    allTransactions = transactions,
+                    archives = allArchives,
+                    granularity = granularity,
+                    categories = allCategories,
+                    currentSettings = settings,
+                    currentPeriodId = currentPeriodId,
+                    userSettings = userSettings,
+                    paidOccurrences = paidOccurrences,
+                )
+            } else {
+                buildDisplayState(
+                    settings = settings,
+                    allTransactions = transactions,
+                    currentPeriodId = currentPeriodId,
+                    userSettings = userSettings,
+                    granularity = granularity,
+                    archives = allArchives,
+                    categories = allCategories,
+                    paidOccurrences = paidOccurrences,
+                )
+            }
+
+            AnalyticsUiState(
+                isLoading = false,
+                budgetSettings = settings,
                 allTransactions = transactions,
-                archives = allArchives,
-                granularity = granularity,
                 categories = categories,
-                currentSettings = settings,
+                archivedBudgets = allArchives,
                 currentPeriodId = currentPeriodId,
-                userSettings = userSettings
-            )
-        } else {
-            buildDisplayState(
-                settings = settings,
-                allTransactions = transactions,
-                currentPeriodId = currentPeriodId,
+                selectedPeriodId = selectedPeriodId,
                 userSettings = userSettings,
-                granularity = granularity,
-                archives = allArchives,
-                categories = categories
+                rolloverAmount = rollover.first,
+                rolloverCarryForward = rollover.second,
+                graphGranularity = granularity,
+                displayState = displayState,
+                pockets = pocketStatuses(pockets, transactions),
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // This combine() drives the entire Analytics screen — an uncaught exception here
+            // would kill the StateFlow's upstream collection and break the screen until the
+            // app restarts. Fall back to a safe, empty state instead of crashing.
+            errorLogRecorder.record("AnalyticsViewModel.uiState combine", e)
+            AnalyticsUiState(isLoading = false)
         }
-
-        AnalyticsUiState(
-            isLoading = false,
-            budgetSettings = settings,
-            allTransactions = transactions,
-            categories = categories,
-            archivedBudgets = allArchives,
-            currentPeriodId = currentPeriodId,
-            selectedPeriodId = selectedPeriodId,
-            userSettings = userSettings,
-            rolloverAmount = rollover.first,
-            rolloverCarryForward = rollover.second,
-            graphGranularity = granularity,
-            displayState = displayState
-        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -150,7 +181,8 @@ class AnalyticsViewModel @Inject constructor(
     private fun reconstructHistory(
         allTransactions: List<Transaction>,
         existingArchives: List<ArchivedBudget>,
-        currentSettings: BudgetSettings?
+        currentSettings: BudgetSettings?,
+        paidOccurrences: Set<PaidRecurrentOccurrence>,
     ): List<ArchivedBudget> {
         if (currentSettings == null) return emptyList()
 
@@ -195,10 +227,22 @@ class AnalyticsViewModel @Inject constructor(
                     actualEndDate.plusDays(1)
                 )
 
+                val periodTransactions = allTransactions.filter { tx ->
+                    val date = tx.date?.toLocalDate() ?: return@filter false
+                    !date.isBefore(actualStartDate) && !date.isAfter(actualEndDate) && !tx.isDeleted
+                }
+                val spentAmount = periodSpent(
+                    periodTransactions = periodTransactions,
+                    allTransactions = allTransactions,
+                    start = actualStartDate,
+                    end = actualEndDate,
+                    paidOccurrences = paidOccurrences,
+                )
+
                 ArchivedBudget(
                     periodId = virtualId,
                     totalBudget = dailyBudget.multiply(BigDecimal(daysInMonth)),
-                    spentAmount = txs.sumOf { it.amount },
+                    spentAmount = spentAmount,
                     startDate = actualStartDate,
                     endDate = actualEndDate,
                     currencyCode = currentSettings.currencyCode,
@@ -217,6 +261,7 @@ class AnalyticsViewModel @Inject constructor(
         currentSettings: BudgetSettings?,
         currentPeriodId: Long,
         userSettings: UserSettings,
+        paidOccurrences: Set<PaidRecurrentOccurrence>,
     ): AnalyticsState {
         val archive = archives.find { it.periodId == periodId } ?: return buildDisplayState(
             settings = currentSettings,
@@ -225,7 +270,8 @@ class AnalyticsViewModel @Inject constructor(
             userSettings = userSettings,
             granularity = granularity,
             archives = archives,
-            categories = categories
+            categories = categories,
+            paidOccurrences = paidOccurrences,
         )
 
         val transactions = findTransactionsForArchive(archive, allTransactions, periodId)
@@ -235,15 +281,21 @@ class AnalyticsViewModel @Inject constructor(
             periodStart = archive.startDate,
             periodEnd = archive.endDate,
             today = archive.endDate,
+            paidOccurrences = paidOccurrences,
         )
 
         val actualSpends = (oneTimeSpends + paidRecurring).distinctBy { it.id }
+            .filter { it.amount > BigDecimal.ZERO && !it.isAdjustment }
+        val actualIncomes = (oneTimeSpends + paidRecurring).distinctBy { it.id }
+            .filter { it.amount < BigDecimal.ZERO }
         val budgetSettings = archive.toBudgetSettings()
 
         val budgetState = budgetStateCalculator.calculateBudgetState(
             settings = budgetSettings,
             transactions = transactions,
-            currentDate = archive.endDate
+            currentDate = archive.endDate,
+            paidOccurrences = paidOccurrences,
+            allTransactions = allTransactions,
         )
 
         val previousTransactions = findPreviousPeriodTransactions(
@@ -257,6 +309,8 @@ class AnalyticsViewModel @Inject constructor(
             transactions = actualSpends,
             allTransactions = allTransactions,
             spends = actualSpends,
+            incomes = actualIncomes,
+            chartSpends = actualSpends,
             recurringInPeriod = (paidRecurring + upcomingRecurring).distinctBy { it.id },
             oneTimeSpends = oneTimeSpends,
             wholeBudget = archive.totalBudget,
@@ -265,12 +319,47 @@ class AnalyticsViewModel @Inject constructor(
             finishPeriodDate = archive.endDate.toDate(),
             budgetSettingsForDisplay = budgetSettings,
             budgetStateForDisplay = budgetState,
+            isLoading = false,
             isHistoricalView = true,
+            savingsPreferences = userSettings.savingsPreferences,
             previousPeriodTransactions = previousTransactions,
             categories = categories,
             graphGranularity = granularity
         )
     }
+
+    private fun periodSpent(
+        periodTransactions: List<Transaction>,
+        allTransactions: List<Transaction>,
+        start: LocalDate,
+        end: LocalDate,
+        paidOccurrences: Set<PaidRecurrentOccurrence>,
+    ): BigDecimal {
+        val (paidRecurring, _, oneTimeSpends) = splitRecurringAndOneTime(
+            allTransactions = allTransactions,
+            filteredTransactions = periodTransactions,
+            periodStart = start,
+            periodEnd = end,
+            today = end,
+            paidOccurrences = paidOccurrences,
+        )
+        return (oneTimeSpends + paidRecurring).distinctBy { it.id }
+            .filterNot { it.isAdjustment }
+            .sumOf { it.amount }
+    }
+
+    private fun ArchivedBudget.withLiveSpentAmount(
+        allTransactions: List<Transaction>,
+        paidOccurrences: Set<PaidRecurrentOccurrence>,
+    ): ArchivedBudget = copy(
+        spentAmount = periodSpent(
+            periodTransactions = findTransactionsForArchive(this, allTransactions, periodId),
+            allTransactions = allTransactions,
+            start = startDate,
+            end = endDate,
+            paidOccurrences = paidOccurrences,
+        )
+    )
 
     private fun findTransactionsForArchive(
         archive: ArchivedBudget,
@@ -305,6 +394,7 @@ class AnalyticsViewModel @Inject constructor(
         granularity: GraphGranularity,
         archives: List<ArchivedBudget>,
         categories: List<Category>,
+        paidOccurrences: Set<PaidRecurrentOccurrence>,
     ): AnalyticsState {
         if (settings == null) return AnalyticsState(isLoading = false, graphGranularity = granularity, categories = categories)
 
@@ -331,12 +421,21 @@ class AnalyticsViewModel @Inject constructor(
             periodStart = settings.startDate,
             periodEnd = settings.getPeriodEndDate(),
             today = today,
+            paidOccurrences = paidOccurrences,
         )
+        val actualTransactions = (oneTimeSpends + paidRecurring).distinctBy { it.id }
+        val spends = actualTransactions.filter { it.amount > BigDecimal.ZERO && !it.isAdjustment }
+        val incomes = actualTransactions.filter { it.amount < BigDecimal.ZERO }
+        val decreases = actualTransactions.filter { it.amount > BigDecimal.ZERO && it.isAdjustment }
 
         val displayBudgetState = budgetStateCalculator.calculateBudgetState(
             settings = settings,
             transactions = transactions,
-            currentDate = today
+            currentDate = today,
+            paidOccurrences = paidOccurrences,
+            allTransactions = allTransactions,
+            reserveUpcomingCharges = userSettings.reserveUpcomingChargesEnabled,
+            leftoverChoices = userSettings.leftoverChoices,
         )
 
         val earlyFinishActive = userSettings.earlyFinishActive
@@ -352,7 +451,10 @@ class AnalyticsViewModel @Inject constructor(
             periodFinished = settings.getPeriodEndDate().isBefore(today) || earlyFinishActive,
             transactions = transactions,
             allTransactions = allTransactions,
-            spends = transactions,
+            spends = spends,
+            incomes = incomes,
+            decreases = decreases,
+            chartSpends = spends,
             recurringInPeriod = (paidRecurring + upcomingRecurring).distinctBy { it.id },
             oneTimeSpends = oneTimeSpends,
             wholeBudget = displayBudgetState.totalBudget,
@@ -436,43 +538,6 @@ class AnalyticsViewModel @Inject constructor(
     }
 
     private fun LocalDate.toDate(): Date = Date.from(this.atStartOfDay(ZoneId.systemDefault()).toInstant())
-
-    private fun splitRecurringAndOneTime(
-        allTransactions: List<Transaction>,
-        filteredTransactions: List<Transaction>,
-        periodStart: LocalDate,
-        periodEnd: LocalDate,
-        today: LocalDate,
-    ): Triple<List<Transaction>, List<Transaction>, List<Transaction>> {
-        val oneTimeSpends =
-            filteredTransactions.filterNot { it.isDeleted }.filterNot { it.isRecurrent }
-
-        val paidRecurringInPeriod =
-            filteredTransactions.filterNot { it.isDeleted }.filter { it.isRecurrent }
-
-        val recurringParents = (paidRecurringInPeriod + allTransactions.filterNot { it.isDeleted }
-            .filter { it.isRecurrent }).distinctBy { it.id }
-
-        val paidCharges = recurringParents.flatMap { parent ->
-            getRecurringChargesInPeriod(parent, periodStart, periodEnd, today)
-        }
-
-        val upcomingCharges = recurringParents.mapNotNull { parent ->
-            val date = calculateNextChargeDate(parent, today) ?: parent.date?.toLocalDate()
-                ?.takeIf { it.isAfter(today) } ?: return@mapNotNull null
-
-            if (date.isBefore(periodStart) || date.isAfter(periodEnd)) {
-                return@mapNotNull null
-            }
-            val chargeId = parent.id * 1_000_000L + date.toEpochDay()
-            parent.copy(
-                date = date.atTime(parent.date?.toLocalTime() ?: LocalTime.MIDNIGHT),
-                id = chargeId,
-            )
-        }
-
-        return Triple(paidCharges, upcomingCharges, oneTimeSpends)
-    }
 
     private fun filterTransactions(
         allTransactions: List<Transaction>,
@@ -560,7 +625,98 @@ class AnalyticsViewModel @Inject constructor(
         _granularity.value = granularity
     }
 
+    fun updateTransaction(transaction: Transaction) {
+        viewModelScope.launch {
+            budgetRepository.updateTransaction(transaction)
+        }
+    }
+
+    fun deleteTransaction(transaction: Transaction) {
+        viewModelScope.launch {
+            val templateId = transaction.sourceTransactionId
+            val occurrenceDate = transaction.date?.toLocalDate()
+            if (templateId != null && occurrenceDate != null) {
+                budgetRepository.markRecurrentOccurrencePaid(
+                    templateId,
+                    occurrenceDate,
+                    RecurrentOccurrenceStatus.SKIPPED,
+                )
+            } else {
+                budgetRepository.deleteTransaction(transaction)
+            }
+        }
+    }
+
+    fun deleteArchivedPeriod(periodId: Long) {
+        viewModelScope.launch {
+            budgetRepository.deleteArchivedBudget(periodId)
+            if (_selectedPeriodId.value == periodId) _selectedPeriodId.value = null
+        }
+    }
+
+    fun onCreatePocket(name: String, target: BigDecimal?) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        runPocketAction("AnalyticsViewModel.onCreatePocket") {
+            budgetRepository.saveSavingsPocket(
+                SavingsPocket(name = trimmed, target = target?.takeIf { it > BigDecimal.ZERO }),
+            )
+        }
+    }
+
+    fun onPocketDeposit(pocketId: Long, amount: BigDecimal, goalLabel: String = "") =
+        movePocketMoney(pocketId, amount, withdraw = false, goalLabel)
+
+    fun onPocketWithdraw(pocketId: Long, amount: BigDecimal, goalLabel: String = "") =
+        movePocketMoney(pocketId, amount, withdraw = true, goalLabel)
+
+    fun onDeletePocket(pocketId: Long) {
+        runPocketAction("AnalyticsViewModel.onDeletePocket") {
+            if (!budgetRepository.deleteSavingsPocket(pocketId)) {
+                _effects.value = AnalyticsUiEffect.PocketActionFailed
+            }
+        }
+    }
+
+    private fun movePocketMoney(pocketId: Long, amount: BigDecimal, withdraw: Boolean, goalLabel: String) {
+        if (amount <= BigDecimal.ZERO) return
+        runPocketAction("AnalyticsViewModel.movePocketMoney") {
+            val pocket = budgetRepository.getSavingsPockets().first().firstOrNull { it.id == pocketId }
+                ?: return@runPocketAction
+            val entry = pocketEntry(
+                pocket = pocket,
+                amount = amount,
+                withdraw = withdraw,
+                periodId = settingsRepository.getCurrentPeriodId(),
+                date = LocalDateTime.now(),
+                label = pocket.name.ifBlank { goalLabel },
+            )
+            val saved = if (withdraw) {
+                budgetRepository.addPocketWithdrawal(entry)
+            } else {
+                budgetRepository.addPocketDeposit(entry)
+            }
+            if (!saved) {
+                _effects.value = AnalyticsUiEffect.PocketActionFailed
+            }
+        }
+    }
+
+    private fun runPocketAction(source: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorLogRecorder.record(source, e)
+                _effects.value = AnalyticsUiEffect.PocketActionFailed
+            }
+        }
+    }
+
     fun consumeEffect() {
         _effects.value = null
     }
 }
+

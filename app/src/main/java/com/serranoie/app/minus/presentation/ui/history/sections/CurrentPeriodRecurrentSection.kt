@@ -15,27 +15,26 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import com.serranoie.app.minus.R
+import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.Transaction
-import com.serranoie.app.minus.presentation.ui.history.RecurrentPaymentsViewMode
+import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.component.date.DayTotalItem
 import com.serranoie.app.minus.presentation.ui.theme.component.expense.RecurrentPaymentsDivider
 import com.serranoie.app.minus.presentation.ui.theme.component.expense.SwipeableUpcomingRecurrentItem
 import com.serranoie.app.minus.presentation.ui.theme.component.expense.UpcomingRecurrentItem
-import java.text.NumberFormat
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.tooling.preview.PreviewLightDark
-import com.serranoie.app.minus.domain.model.RecurrentFrequency
-import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import java.math.BigDecimal
+import java.text.NumberFormat
 import java.time.LocalDate
+import java.time.LocalTime
 
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -44,7 +43,6 @@ internal fun LazyListScope.currentPeriodRecurrentSection(
     showUpcomingRecurrentInPeriod: Boolean,
     expandedTransactionId: Long?,
     onToggleShowUpcomingRecurrentInPeriod: () -> Unit,
-    recurrentPaymentsViewMode: RecurrentPaymentsViewMode,
     currencyCode: String,
     currencyFormat: NumberFormat,
     onDelete: (Transaction) -> Unit,
@@ -54,6 +52,7 @@ internal fun LazyListScope.currentPeriodRecurrentSection(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     creditCardCutoffDay: Int? = null,
+    hintModifier: Modifier = Modifier,
 ) {
     if (upcomingRecurrentInPeriod.isEmpty()) return
 
@@ -67,7 +66,7 @@ internal fun LazyListScope.currentPeriodRecurrentSection(
             itemCount = upcomingRecurrentInPeriod.size,
             totalAmount = recurrentTotal,
             currencyCode = currencyCode,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().then(hintModifier),
         )
     }
 
@@ -86,8 +85,6 @@ internal fun LazyListScope.currentPeriodRecurrentSection(
             Column {
                 RecurrentItemsContent(
                     items = upcomingRecurrentInPeriod,
-                    recurrentPaymentsViewMode = recurrentPaymentsViewMode,
-                    currencyFormat = currencyFormat,
                     verticalItem = { _, item, position ->
                         SwipeableUpcomingRecurrentItem(
                             item = item,
@@ -98,25 +95,31 @@ internal fun LazyListScope.currentPeriodRecurrentSection(
                             isExpanded = expandedTransactionId == item.transaction.id,
                             onDelete = { onDelete(item.transaction) },
                             onEdit = { onEdit(item.transaction) },
-                            onMarkAsPaid = { onMarkAsPaid(item.transaction) },
+                            onMarkAsPaid = {
+                                onMarkAsPaid(
+                                    item.transaction.copy(
+                                        date = item.nextChargeDate.atTime(
+                                            item.transaction.date?.toLocalTime() ?: LocalTime.MIDNIGHT
+                                        ),
+                                        sourceTransactionId = item.transaction.sourceTransactionId
+                                            ?: item.transaction.id,
+                                    )
+                                )
+                            },
                             onClick = { onClick(item.transaction) },
                             creditCardCutoffDay = creditCardCutoffDay,
                         )
                     },
-                    horizontalKeyPrefix = "upcoming",
-                    onClick = onClick,
                 )
 
-                if (recurrentPaymentsViewMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    DayTotalItem(
-                        total = recurrentTotal,
-                        currencyFormat = currencyFormat,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
+                Spacer(modifier = Modifier.height(8.dp))
+                DayTotalItem(
+                    total = recurrentTotal,
+                    currencyFormat = currencyFormat,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
             }
         }
     }
@@ -148,7 +151,6 @@ private fun CurrentPeriodRecurrentSectionPreview() {
                 showUpcomingRecurrentInPeriod = true,
                 expandedTransactionId = null,
                 onToggleShowUpcomingRecurrentInPeriod = {},
-                recurrentPaymentsViewMode = RecurrentPaymentsViewMode.HORIZONTAL_LIST,
                 currencyCode = "USD",
                 currencyFormat = NumberFormat.getCurrencyInstance(),
                 onDelete = {},

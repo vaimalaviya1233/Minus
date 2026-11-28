@@ -13,7 +13,6 @@ import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
@@ -39,7 +38,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import com.serranoie.app.minus.R
-import java.text.SimpleDateFormat
+import com.serranoie.app.minus.presentation.util.font.format.formatLocalized
 import java.util.Date
 import java.util.Locale
 
@@ -92,7 +91,7 @@ class BudgetOverviewWidget : GlanceAppWidget() {
         daysCountFormat: (Int) -> String = { count -> "$count days" },
     ) {
         Column(
-            modifier = GlanceModifier.fillMaxSize().background(GlanceTheme.colors.surface)
+            modifier = GlanceModifier.fillMaxSize().widgetBackground(GlanceTheme.colors.surface)
                 .clickable(actionRunCallback<OpenAppAction>())
                 .padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -138,7 +137,7 @@ class BudgetOverviewWidget : GlanceAppWidget() {
             Spacer(modifier = GlanceModifier.width(8.dp))
 
             Box(
-                modifier = GlanceModifier.defaultWeight().height(20.dp),
+                modifier = GlanceModifier.defaultWeight().height(28.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -154,7 +153,7 @@ class BudgetOverviewWidget : GlanceAppWidget() {
                 if (daysCount > 0) {
                     Box(
                         modifier = GlanceModifier.fillMaxWidth(),
-                        contentAlignment = Alignment.TopCenter
+                        contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = GlanceModifier
@@ -224,18 +223,17 @@ suspend fun updateBudgetOverviewWidget(
     endDate: Date,
     daysCount: Int,
 ) {
-    val dateFormat = SimpleDateFormat("dd MMM", Locale.getDefault())
+    val dateFormat: (Date) -> String = { it.formatLocalized("dd MMM") }
 
-    val manager = GlanceAppWidgetManager(context)
-    val glanceIds = manager.getGlanceIds(BudgetOverviewWidget::class.java)
+    val glanceIds = boundGlanceIds(context, BudgetOverviewWidgetReceiver::class.java, BudgetOverviewWidget::class.java)
 
     glanceIds.forEach { glanceId ->
         updateAppWidgetState(context, glanceId) { prefs ->
             prefs[androidx.datastore.preferences.core.intPreferencesKey("budget_amount")] =
                 budgetAmount
             prefs[stringPreferencesKey("currency_code")] = currency
-            prefs[stringPreferencesKey("start_date")] = dateFormat.format(startDate)
-            prefs[stringPreferencesKey("end_date")] = dateFormat.format(endDate)
+            prefs[stringPreferencesKey("start_date")] = dateFormat(startDate)
+            prefs[stringPreferencesKey("end_date")] = dateFormat(endDate)
             prefs[androidx.datastore.preferences.core.intPreferencesKey("days_count")] = daysCount
         }
         BudgetOverviewWidget().update(context, glanceId)

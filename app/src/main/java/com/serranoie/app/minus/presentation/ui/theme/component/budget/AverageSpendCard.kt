@@ -1,6 +1,7 @@
 package com.serranoie.app.minus.presentation.ui.theme.component.budget
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -16,6 +17,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.SupportedCurrency
 import com.serranoie.app.minus.domain.model.Transaction
@@ -23,6 +25,7 @@ import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.component.StatCard
 import com.serranoie.app.minus.presentation.util.combineColors
 import com.serranoie.app.minus.presentation.util.font.format.numberFormat
+import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
@@ -38,16 +41,20 @@ fun AverageSpendCard(
 ) {
     val context = LocalContext.current
 
-    val totalAmount = remember(spends) {
-        spends.sumOf { it.amount }
+    val filteredSpends = remember(spends) {
+        spends.filter { it.amount > BigDecimal.ZERO }
     }
 
-    val days = remember(spends, startDate, finishDate) {
+    val totalAmount = remember(filteredSpends) {
+        filteredSpends.sumOf { it.amount }
+    }
+
+    val days = remember(filteredSpends, startDate, finishDate) {
         if (startDate != null && finishDate != null) {
             val diff = finishDate.time - startDate.time
             (diff / (1000 * 60 * 60 * 24)).coerceAtLeast(1)
         } else {
-            val dates = spends.mapNotNull { it.date?.toLocalDate() }
+            val dates = filteredSpends.mapNotNull { it.date?.toLocalDate() }
             val minDate = dates.minOrNull()
             val maxDate = dates.maxOrNull()
             if (minDate != null && maxDate != null) {
@@ -56,8 +63,8 @@ fun AverageSpendCard(
         }
     }
 
-    val averagePerDay = remember(totalAmount, days, spends.isEmpty()) {
-        if (spends.isEmpty()) return@remember null
+    val averagePerDay = remember(totalAmount, days, filteredSpends.isEmpty()) {
+        if (filteredSpends.isEmpty()) return@remember null
         totalAmount.divide(days.toBigDecimal(), 2, RoundingMode.HALF_EVEN)
     }
 
@@ -94,6 +101,10 @@ fun AverageSpendCard(
         modifier = modifier,
         value = formattedAverage ?: emptyLabel,
         valueFontStyle = MaterialTheme.typography.labelSmallEmphasized,
+        valueAutoSize = TextAutoSize.StepBased(
+            minFontSize = 12.sp,
+            maxFontSize = MaterialTheme.typography.titleLargeEmphasized.fontSize,
+        ),
         annotatedValue = annotatedAverage,
         colors = CardDefaults.cardColors(
             containerColor = combineColors(
@@ -103,7 +114,7 @@ fun AverageSpendCard(
             ),
         ),
         label = stringResource(R.string.daily_average),
-        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 32.dp),
+        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     )
 }

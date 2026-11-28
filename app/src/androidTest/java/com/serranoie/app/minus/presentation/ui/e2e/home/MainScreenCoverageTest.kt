@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -29,6 +30,7 @@ import com.google.common.truth.Truth
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
+import com.serranoie.app.minus.domain.model.BudgetSplitMode
 import com.serranoie.app.minus.domain.model.BudgetState
 import com.serranoie.app.minus.domain.model.FirstLaunchTutorialStage
 import com.serranoie.app.minus.domain.model.Transaction
@@ -45,7 +47,7 @@ import com.serranoie.app.minus.presentation.ui.home.MainScreenUiState
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.component.BottomSheetScrollState
 import com.serranoie.app.minus.presentation.ui.theme.component.LocalBottomSheetScrollState
-import com.serranoie.app.minus.presentation.ui.theme.component.budget.BudgetPill
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.pill.BudgetPill
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditMode
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditStage
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditorState
@@ -80,6 +82,7 @@ class MainScreenCoverageTest {
         dailyBudget: BigDecimal = BigDecimal("500.00"),
         remainingToday: BigDecimal = BigDecimal("500.00"),
         daysRemaining: Int = 1,
+        isOverBudget: Boolean = totalSpentInPeriod > totalBudget,
     ) = BudgetState(
         remainingToday = remainingToday,
         totalSpentToday = totalSpentToday,
@@ -93,7 +96,7 @@ class MainScreenCoverageTest {
         } else {
             0f
         },
-        isOverBudget = remainingToday < BigDecimal.ZERO,
+        isOverBudget = isOverBudget,
         totalBudget = totalBudget,
         totalSpentInPeriod = totalSpentInPeriod,
     )
@@ -191,6 +194,7 @@ class MainScreenCoverageTest {
         composeTestRule.setContent {
             MinusTheme {
                 Editor(
+                    onSetCategoryLimit = null,
                     uiState = budgetUiState,
                     animState = animState,
                     modifier = Modifier.fillMaxSize(),
@@ -218,6 +222,7 @@ class MainScreenCoverageTest {
                     showCreditQuickToggleFeature = showCreditQuickToggle,
                     directCategoryPopupEnabled = false,
                     categoryGridModeEnabled = false,
+                    onFinishBudgetEarly = {},
                 )
             }
         }
@@ -229,6 +234,7 @@ class MainScreenCoverageTest {
         viewPeriod: BudgetPeriod = BudgetPeriod.DAILY,
         currencyCode: String = "USD",
         capturedIntents: MutableList<Any> = mutableListOf(),
+        splitMode: BudgetSplitMode = BudgetSplitMode.DYNAMIC,
     ) {
         composeTestRule.setContent {
             MinusTheme {
@@ -241,6 +247,7 @@ class MainScreenCoverageTest {
                         budgetSettings = budgetSettings,
                         viewPeriod = viewPeriod,
                         currencyCode = currencyCode,
+                        splitMode = splitMode,
                         onOpenBudgetSheet = { capturedIntents += "ShowBudgetPeriodSheet" },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -276,17 +283,18 @@ class MainScreenCoverageTest {
     }
 
     private fun numpadApplyButton(): SemanticsNodeInteraction =
-        composeTestRule.onAllNodesWithContentDescription("Editor action").onLast()
+        composeTestRule.onAllNodesWithContentDescription(composeTestRule.activity.getString(R.string.numpad_action)).onLast()
 
     @Test
-    fun when_remaining_today_is_negative_then_budget_pill_shows_over_budget_label() {
+    fun when_period_budget_is_exceeded_then_budget_pill_shows_over_budget_label() {
         setBudgetPillContent(
             budgetState = sampleBudgetState(
                 totalBudget = BigDecimal("1500.00"),
-                totalSpentInPeriod = BigDecimal("150.00"),
+                totalSpentInPeriod = BigDecimal("1600.00"),
                 totalSpentToday = BigDecimal("150.00"),
                 dailyBudget = BigDecimal("100.00"),
                 remainingToday = BigDecimal("-50.00"),
+                isOverBudget = true,
             ),
             budgetSettings = sampleBudgetSettings(
                 totalBudget = BigDecimal("1500.00"),
@@ -303,12 +311,42 @@ class MainScreenCoverageTest {
     }
 
     @Test
+    fun when_daily_allocation_exceeded_but_period_budget_ok_then_pill_shows_daily_exceeded_label() {
+        setBudgetPillContent(
+            budgetState = sampleBudgetState(
+                totalBudget = BigDecimal("1500.00"),
+                totalSpentInPeriod = BigDecimal("150.00"),
+                totalSpentToday = BigDecimal("150.00"),
+                dailyBudget = BigDecimal("100.00"),
+                remainingToday = BigDecimal("-50.00"),
+                isOverBudget = false,
+            ),
+            budgetSettings = sampleBudgetSettings(
+                totalBudget = BigDecimal("1500.00"),
+                period = BudgetPeriod.DAILY,
+            ),
+            viewPeriod = BudgetPeriod.DAILY,
+            splitMode = BudgetSplitMode.STATIC,
+        )
+
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(600)
+
+        val overBudgetLabel = composeTestRule.activity.getString(R.string.budget_pill_over_budget)
+        val dailyExceededLabel =
+            composeTestRule.activity.getString(R.string.budget_pill_label_daily_exceeded)
+        composeTestRule.onAllNodesWithText(dailyExceededLabel).onLast().assertIsDisplayed()
+        composeTestRule.onAllNodesWithText(overBudgetLabel).assertCountEquals(0)
+    }
+
+    @Test
     fun when_remaining_today_is_negative_then_budget_pill_does_not_show_remaining_amount() {
         setBudgetPillContent(
             budgetState = sampleBudgetState(
                 totalSpentToday = BigDecimal("150.00"),
                 dailyBudget = BigDecimal("100.00"),
                 remainingToday = BigDecimal("-50.00"),
+                isOverBudget = true,
             ),
             budgetSettings = sampleBudgetSettings(),
         )
@@ -335,6 +373,7 @@ class MainScreenCoverageTest {
                 period = BudgetPeriod.WEEKLY,
             ),
             viewPeriod = BudgetPeriod.WEEKLY,
+            splitMode = BudgetSplitMode.STATIC,
         )
 
         composeTestRule.waitForIdle()
@@ -399,6 +438,7 @@ class MainScreenCoverageTest {
                 period = BudgetPeriod.BIWEEKLY,
             ),
             viewPeriod = BudgetPeriod.BIWEEKLY,
+            splitMode = BudgetSplitMode.STATIC,
         )
 
         composeTestRule.waitForIdle()
@@ -653,7 +693,7 @@ class MainScreenCoverageTest {
 
         composeTestRule.waitForIdle()
 
-        composeTestRule.onAllNodesWithContentDescription("Editor action").onFirst().performTouchInput { longClick() }
+        composeTestRule.onAllNodesWithContentDescription(composeTestRule.activity.getString(R.string.numpad_action)).onFirst().performTouchInput { longClick() }
         composeTestRule.waitForIdle()
 
         Truth.assertThat(intents).contains("BackspaceLongPress")
@@ -676,7 +716,7 @@ class MainScreenCoverageTest {
 
         composeTestRule.waitForIdle()
 
-        composeTestRule.onAllNodesWithContentDescription("Editor action").onFirst().performClick()
+        composeTestRule.onAllNodesWithContentDescription(composeTestRule.activity.getString(R.string.numpad_action)).onFirst().performClick()
         composeTestRule.waitForIdle()
 
         Truth.assertThat(intents).contains("Backspace")
@@ -785,7 +825,7 @@ class MainScreenCoverageTest {
         composeTestRule.waitForIdle()
         composeTestRule.mainClock.advanceTimeBy(300)
 
-        composeTestRule.onNodeWithContentDescription("Settings").performClick()
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.settings_title)).performClick()
         composeTestRule.waitForIdle()
 
         Truth.assertThat(intents).contains("OpenSettings")
@@ -803,7 +843,7 @@ class MainScreenCoverageTest {
         composeTestRule.waitForIdle()
         composeTestRule.mainClock.advanceTimeBy(300)
 
-        composeTestRule.onNodeWithContentDescription("Analytics").performClick()
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.analytics_title)).performClick()
         composeTestRule.waitForIdle()
 
         Truth.assertThat(intents).contains("OpenAnalytics")

@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -19,9 +20,12 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import logcat.logcat
 
-internal const val TUTORIAL_LOG_TAG = "IMPL:TUTORIAL"
+internal const val TUTORIAL_LOG_TAG = "Tutorial"
 
 @Stable
 class TutorialBoxState {
@@ -42,19 +46,23 @@ class TutorialBoxState {
 
     internal val gatedJumpedIndices: SnapshotStateSet<Int> = mutableStateSetOf()
 
+    internal val targetTouchSignal = mutableIntStateOf(0)
+
+    internal var isActive: Boolean by mutableStateOf(false)
+
+    fun notifyTargetTouched(index: Int) {
+        if (!isActive || isCompleted) return
+        if (currentIndexState.value != index) return
+        targetTouchSignal.intValue++
+    }
+
     val currentBounds: Rect?
         get() = targetBounds[currentIndexState.value]
 
     fun advance() {
-        if (isCompleted) {
-            logcat(TUTORIAL_LOG_TAG) { "advance: ignored, already completed" }
-            return
-        }
+        if (isCompleted) return
         val order = registrationOrder
-        if (order.isEmpty()) {
-            logcat(TUTORIAL_LOG_TAG) { "advance: ignored, registrationOrder is empty" }
-            return
-        }
+        if (order.isEmpty()) return
 
         if (currentIndexState.value in order) {
             visitedIndices.add(currentIndexState.value)
@@ -64,23 +72,11 @@ class TutorialBoxState {
         var nextPos = currentPos + 1
 
         while (nextPos < order.size && (order[nextPos] !in targetBounds || order[nextPos] in visitedIndices)) {
-            val skipIndex = order[nextPos]
-            val reason = if (skipIndex !in targetBounds) "no bounds yet" else "already shown"
-            logcat(TUTORIAL_LOG_TAG) {
-                "advance: skipping position=$nextPos index=$skipIndex ($reason)"
-            }
             nextPos++
-        }
-        logcat(TUTORIAL_LOG_TAG) {
-            "advance: from position=$currentPos (index=${order.getOrNull(currentPos)}) " + "→ next position=$nextPos (index=${
-                order.getOrNull(
-                    nextPos
-                )
-            }) " + "visitedIndices=$visitedIndices " + "registrationOrder=$order"
         }
         if (nextPos >= order.size) {
             isCompleted = true
-            logcat(TUTORIAL_LOG_TAG) { "advance: walk finished, isCompleted=true" }
+            logcat(TUTORIAL_LOG_TAG) { "Walk finished" }
         } else {
             currentIndexState.value = order[nextPos]
         }
@@ -89,7 +85,7 @@ class TutorialBoxState {
     fun skipAll() {
         isCompleted = true
         visitedIndices.addAll(registrationOrder)
-        logcat(TUTORIAL_LOG_TAG) { "skipAll: tutorial marked as completed" }
+        logcat(TUTORIAL_LOG_TAG) { "Skipped by the user" }
     }
 
     fun resetForReplay() {
@@ -142,14 +138,20 @@ fun rememberTutorialBoxState(
 fun Modifier.markForTutorial(
     state: TutorialBoxState,
     index: Int,
-): Modifier = this.composed {
+): Modifier = this
+    .pointerInput(state, index) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Press) state.notifyTargetTouched(index)
+            }
+        }
+    }
+    .composed {
     DisposableEffect(index) {
         onDispose {
             state.targetBounds.remove(index)
             state.measuredIndices.remove(index)
-            logcat(TUTORIAL_LOG_TAG) {
-                "markForTutorial: index=$index DISPOSED, cleared bounds " + "currentIndex=${state.currentIndexState.value} " + "isCompleted=${state.isCompleted}"
-            }
         }
     }
     onGloballyPositioned { coordinates ->
@@ -172,16 +174,19 @@ fun Modifier.markForTutorial(
                 val targetPos = state.registrationOrder.indexOf(index)
                 val currentPos =
                     state.registrationOrder.indexOf(state.currentIndexState.value).coerceAtLeast(0)
-                
-                logcat(TUTORIAL_LOG_TAG) { "markForTutorial: index=$index became visible at $bounds. currentIdx=${state.currentIndexState.value} (pos=$currentPos), targetPos=$targetPos, isCompleted=${state.isCompleted}" }
-                
+
                 if (state.isCompleted) {
                     if (index in GatedIndices) state.gatedJumpedIndices.add(index)
                     state.pendingRewindCandidates.add(index)
                 } else if (currentPos > targetPos) {
                     if (index in GatedIndices) state.gatedJumpedIndices.add(index)
                     state.pendingRewindCandidates.add(index)
-                } else if (index in GatedIndices && currentPos < targetPos && state.registrationOrder[currentPos] !in GatedIndices) {
+                } else if (
+                    index in GatedIndices &&
+                    currentPos < targetPos &&
+                    state.registrationOrder[currentPos] !in GatedIndices &&
+                    state.visitedIndices.isEmpty()
+                ) {
                     state.gatedJumpedIndices.add(index)
                     state.pendingRewindCandidates.add(index)
                 }

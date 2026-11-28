@@ -5,14 +5,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.google.common.truth.Truth
-import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetSplitMode
@@ -22,13 +23,12 @@ import com.serranoie.app.minus.presentation.ui.editor.AnimState
 import com.serranoie.app.minus.presentation.ui.editor.Editor
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_APPLY_BUTTON_TAG
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_EDIT_BUTTON_TAG
+import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_NEXT_BUTTON_TAG
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_SHEET_TAG
-import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_SPLIT_MODE_ROW_TAG
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BudgetPeriodSheet
+import com.serranoie.app.minus.presentation.ui.editor.sheets.budgetSplitModeOptionTag
 import com.serranoie.app.minus.presentation.ui.editor.sheets.budgetPeriodToggleTag
 import com.serranoie.app.minus.presentation.ui.editor.sheets.split.BUDGET_PERIOD_CALCULATED_CARD_TAG
-import com.serranoie.app.minus.presentation.ui.editor.sheets.split.computeDynamicAllocations
-import com.serranoie.app.minus.presentation.ui.editor.sheets.split.splitBudget
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import org.junit.Rule
 import org.junit.Test
@@ -78,73 +78,8 @@ class SplitModeE2ETest {
             totalBudget = totalBudget,
             totalSpentInPeriod = totalSpent,
         )
-        val alloc = if (splitMode == BudgetSplitMode.DYNAMIC) {
-            val a = computeDynamicAllocations(
-                totalBudget = totalBudget,
-                totalSpentInPeriod = totalSpent,
-                totalSpentToday = BigDecimal.ZERO,
-                daysRemaining = 28,
-            )
-            Quintuple(
-                a.dailyAllocation, a.weeklyAllocation,
-                a.biweeklyAllocation, a.monthlyAllocation,
-                a.isTodayOverDailyAllocation,
-            )
-        } else {
-            // STATIC: totalBudget / (30 / periodBlockDays) for each period.
-            Quintuple(
-                daily = splitBudget(
-                    totalBudget,
-                    totalSpent,
-                    30,
-                    28,
-                    BudgetPeriod.DAILY,
-                    BudgetSplitMode.STATIC
-                ),
-                weekly = splitBudget(
-                    totalBudget,
-                    totalSpent,
-                    30,
-                    28,
-                    BudgetPeriod.WEEKLY,
-                    BudgetSplitMode.STATIC
-                ),
-                biweekly = splitBudget(
-                    totalBudget,
-                    totalSpent,
-                    30,
-                    28,
-                    BudgetPeriod.BIWEEKLY,
-                    BudgetSplitMode.STATIC
-                ),
-                monthly = splitBudget(
-                    totalBudget,
-                    totalSpent,
-                    30,
-                    28,
-                    BudgetPeriod.MONTHLY,
-                    BudgetSplitMode.STATIC
-                ),
-                isOverDaily = false,
-            )
-        }
-        return base.copy(
-            dailyAllocation = alloc.daily,
-            weeklyAllocation = alloc.weekly,
-            biweeklyAllocation = alloc.biweekly,
-            monthlyAllocation = alloc.monthly,
-            isTodayOverDailyAllocation = alloc.isOverDaily,
-        )
+        return base.copy(periodTotalDays = 30)
     }
-
-    private data class Quintuple(
-        val daily: BigDecimal,
-        val weekly: BigDecimal,
-        val biweekly: BigDecimal,
-        val monthly: BigDecimal,
-        val isOverDaily: Boolean,
-    )
-
     private fun formatExpected(
         value: BigDecimal,
         currencyCode: String = "USD",
@@ -189,6 +124,11 @@ class SplitModeE2ETest {
         composeTestRule.mainClock.advanceTimeBy(400)
     }
 
+    private fun openBehaviourStep() {
+        composeTestRule.onNodeWithTag(BUDGET_PERIOD_NEXT_BUTTON_TAG).performClick()
+        composeTestRule.waitForIdle()
+    }
+
     private fun renderEditorWithSheet(
         budgetSettings: BudgetSettings = dynamicSettings(),
         budgetState: BudgetState = dynamicState(),
@@ -202,6 +142,7 @@ class SplitModeE2ETest {
             CompositionLocalProvider {
                 MinusTheme {
                     Editor(
+                        onSetCategoryLimit = null,
                         uiState = budgetUiState,
                         animState = AnimState.IDLE,
                         modifier = Modifier.fillMaxSize(),
@@ -229,6 +170,7 @@ class SplitModeE2ETest {
                         onSaveBudget = { capturedIntents += it },
                         directCategoryPopupEnabled = false,
                         categoryGridModeEnabled = false,
+                        onFinishBudgetEarly = {},
                     )
                 }
             }
@@ -280,75 +222,53 @@ class SplitModeE2ETest {
     }
 
     @Test
-    fun when_edit_mode_then_split_mode_row_is_visible() {
+    fun when_edit_mode_next_then_split_mode_options_are_visible() {
         renderSheet(startInEditMode = true)
+        openBehaviourStep()
 
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG)
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.DYNAMIC))
+            .performScrollTo()
             .assertIsDisplayed()
     }
 
     @Test
-    fun when_edit_mode_with_static_settings_then_split_mode_row_shows_static_label() {
+    fun when_edit_mode_with_static_settings_then_static_option_is_selected() {
         renderSheet(
             budgetSettings = dynamicSettings(BudgetSplitMode.STATIC),
             startInEditMode = true,
         )
+        openBehaviourStep()
 
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG)
-            .assertIsDisplayed()
-        val staticLabel = composeTestRule.activity.getString(R.string.split_mode_static)
-        composeTestRule.onAllNodesWithText(staticLabel, substring = true).onLast()
-            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.STATIC)).assertIsSelected()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.DYNAMIC)).assertIsNotSelected()
     }
 
     @Test
-    fun when_edit_mode_with_dynamic_settings_then_split_mode_row_shows_dynamic_label() {
+    fun when_edit_mode_with_dynamic_settings_then_dynamic_option_is_selected() {
         renderSheet(
             budgetSettings = dynamicSettings(BudgetSplitMode.DYNAMIC),
             startInEditMode = true,
         )
+        openBehaviourStep()
 
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG)
-            .assertIsDisplayed()
-        val dynamicLabel = composeTestRule.activity.getString(R.string.split_mode_dynamic)
-        composeTestRule.onAllNodesWithText(dynamicLabel, substring = true).onLast()
-            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.DYNAMIC)).assertIsSelected()
     }
 
     @Test
-    fun when_tap_split_mode_row_then_picker_dialog_opens() {
-        renderSheet(startInEditMode = true)
-
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG).performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.mainClock.advanceTimeBy(500)
-
-        val title = composeTestRule.activity.getString(R.string.split_mode_dialog_title)
-        composeTestRule.onAllNodesWithText(title, substring = true)
-            .onLast()
-            .assertIsDisplayed()
-    }
-
-    @Test
-    fun when_pick_dynamic_in_dialog_then_row_updates_to_dynamic_label() {
+    fun when_pick_dynamic_option_then_it_becomes_the_selected_one() {
         renderSheet(
             budgetSettings = dynamicSettings(BudgetSplitMode.STATIC),
             startInEditMode = true,
         )
+        openBehaviourStep()
 
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG).performClick()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.DYNAMIC))
+            .performScrollTo()
+            .performClick()
         composeTestRule.waitForIdle()
 
-        val dynamicLabel = composeTestRule.activity.getString(R.string.split_mode_dynamic)
-        composeTestRule.onAllNodesWithText(dynamicLabel, substring = true).onLast().performClick()
-        composeTestRule.waitForIdle()
-
-        val title = composeTestRule.activity.getString(R.string.split_mode_dialog_title)
-        composeTestRule.onAllNodesWithText(title, substring = true)
-            .onLast()
-            .assertIsNotDisplayed()
-        composeTestRule.onAllNodesWithText(dynamicLabel, substring = true).onLast()
-            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.DYNAMIC)).assertIsSelected()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.STATIC)).assertIsNotSelected()
     }
 
     @Test
@@ -359,11 +279,11 @@ class SplitModeE2ETest {
             startInEditMode = true,
             capturedIntents = captured,
         )
+        openBehaviourStep()
 
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG).performClick()
-        composeTestRule.waitForIdle()
-        val dynamicLabel = composeTestRule.activity.getString(R.string.split_mode_dynamic)
-        composeTestRule.onAllNodesWithText(dynamicLabel, substring = true).onLast().performClick()
+        composeTestRule.onNodeWithTag(budgetSplitModeOptionTag(BudgetSplitMode.DYNAMIC))
+            .performScrollTo()
+            .performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag(BUDGET_PERIOD_APPLY_BUTTON_TAG).performClick()
@@ -382,6 +302,7 @@ class SplitModeE2ETest {
             startInEditMode = true,
             capturedIntents = captured,
         )
+        openBehaviourStep()
 
         composeTestRule.onNodeWithTag(BUDGET_PERIOD_APPLY_BUTTON_TAG).performClick()
         composeTestRule.waitForIdle()
@@ -456,21 +377,7 @@ class SplitModeE2ETest {
             totalBudget = budget,
             totalSpentInPeriod = spent,
         )
-        // Fill the new per-mode allocation fields so the
-        // CalculatedSplitCard can render without recomputing.
-        val alloc = computeDynamicAllocations(
-            totalBudget = budget,
-            totalSpentInPeriod = spent,
-            totalSpentToday = BigDecimal.ZERO,
-            daysRemaining = daysLeft,
-        )
-        val state = baseState.copy(
-            dailyAllocation = alloc.dailyAllocation,
-            weeklyAllocation = alloc.weeklyAllocation,
-            biweeklyAllocation = alloc.biweeklyAllocation,
-            monthlyAllocation = alloc.monthlyAllocation,
-            isTodayOverDailyAllocation = alloc.isTodayOverDailyAllocation,
-        )
+        val state = baseState.copy(periodTotalDays = 30)
         return settings to state
     }
 
@@ -527,8 +434,9 @@ class SplitModeE2ETest {
 
     @Test
     fun when_dynamic_weekly_period_then_card_shows_remaining_split_into_week_blocks() {
-        // New formula: weekly = remaining / ceil(daysRemaining / 7)
-        //   = (16644.45 - 200) / ceil(28/7) = 16444.45 / 4 = 4111.11
+        // weekly = pool at the start of this week * 7 / days from that start to the period end
+        //   28 of 30 days left -> the week started 2 days ago, 30 days from its start
+        //   = (16644.45 - 200) * 7 / 30 = 3837.04
         val (settings, state) = customDynamicScenario(
             budget = totalBudget,
             spent = totalSpent,
@@ -541,7 +449,7 @@ class SplitModeE2ETest {
             .performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onAllNodesWithText(formatExpected(BigDecimal("4111.11"))).onLast()
+        composeTestRule.onAllNodesWithText(formatExpected(BigDecimal("3837.04"))).onLast()
             .assertIsDisplayed()
     }
 }

@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardColors
 import androidx.compose.material3.CardDefaults
@@ -32,12 +32,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.component.budget.Cross
 import com.serranoie.app.minus.presentation.ui.theme.displayMediumCondensed
 import com.serranoie.app.minus.presentation.ui.theme.labelMediumCondensed
+import com.serranoie.app.minus.presentation.util.LocalCensorMode
 import com.serranoie.app.minus.presentation.util.censor
 
 @Composable
@@ -53,6 +53,7 @@ fun StatCard(
     ),
     valueFontSize: TextUnit = MaterialTheme.typography.titleLargeEmphasized.fontSize,
     valueFontStyle: TextStyle = MaterialTheme.typography.displayMediumCondensed.copy(fontWeight = FontWeight.Light),
+    valueAutoSize: TextAutoSize? = null,
     crossedValue: String? = null,
     crossedValueColor: Color? = null,
     isWavyCross: Boolean = false,
@@ -60,15 +61,17 @@ fun StatCard(
     valueOffsetWhenCrossedY: Int = -4,
     labelFontStyle: TextStyle = MaterialTheme.typography.labelMediumCondensed,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+    shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.extraLarge,
     content: @Composable ColumnScope.() -> Unit = {},
     backdropContent: @Composable () -> Unit = {},
 ) {
     Card(
         modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
+        shape = shape,
         colors = colors,
     ) {
         val textColor = LocalContentColor.current
+        val isCensored = LocalCensorMode.current
 
         Box(
             Modifier
@@ -129,8 +132,11 @@ fun StatCard(
                                         .rotate(2f)
                                 } else Modifier
                             )
-                            .basicMarquee()
+                            .then(
+                                if (isCensored || valueAutoSize != null) Modifier else Modifier.basicMarquee()
+                            )
                             .censor(),
+                        autoSize = valueAutoSize,
                         style = valueFontStyle,
                         fontWeight = FontWeight.Medium,
                         fontSize = valueFontSize,

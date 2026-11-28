@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.result.ActivityResultLauncher
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
@@ -14,33 +15,44 @@ import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.serranoie.app.minus.data.csv.CsvImportPreview
+import com.serranoie.app.minus.data.csv.CsvSyncWorker
 import com.serranoie.app.minus.data.repository.BudgetRepository
 import com.serranoie.app.minus.data.repository.SettingsRepository
 import com.serranoie.app.minus.domain.model.AppColorScheme
 import com.serranoie.app.minus.domain.model.ContrastMode
 import com.serranoie.app.minus.domain.model.PeriodMappingMode
+import com.serranoie.app.minus.domain.model.Category
+import com.serranoie.app.minus.domain.model.CategoryLimit
+import com.serranoie.app.minus.domain.model.CategoryLimitUnit
 import com.serranoie.app.minus.domain.model.SavingsPreferences
 import com.serranoie.app.minus.domain.model.ThemeMode
 import com.serranoie.app.minus.domain.model.TypographyMode
+import com.serranoie.app.minus.domain.usecase.SyncGoalPocketUseCase
 import com.serranoie.app.minus.domain.usecase.UpdatePeriodEndNotificationTimeUseCase
 import com.serranoie.app.minus.presentation.appColorScheme
 import com.serranoie.app.minus.presentation.appContrast
 import com.serranoie.app.minus.presentation.appTheme
 import com.serranoie.app.minus.presentation.appTypography
 import com.serranoie.app.minus.presentation.dynamicColorEnabled
-import com.serranoie.app.minus.presentation.ui.history.RecurrentPaymentsViewMode
+import com.serranoie.app.minus.presentation.isAmoledEnabled
 import com.serranoie.app.minus.presentation.ui.settings.csv.CsvTransferManager
 import com.serranoie.app.minus.presentation.util.CensorManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.logcat
+import java.math.BigDecimal
 import javax.inject.Inject
 import android.provider.Settings as AndroidSettings
 
@@ -52,11 +64,14 @@ data class SettingsUiState(
     val currentLanguage: String = "English",
     val isMaterialYouEnabled: Boolean = false,
     val isRoundedFontEnabled: Boolean = true,
+    val isAmoledEnabled: Boolean = false,
     val isCreditQuickToggleEnabled: Boolean = false,
     val showPastTransactions: Boolean = true,
     val isCategoryPickerDirectPopupEnabled: Boolean = false,
     val isCategoryGridModeEnabled: Boolean = false,
-    val recurrentPaymentsViewMode: RecurrentPaymentsViewMode = RecurrentPaymentsViewMode.VERTICAL_LIST,
+    val isExtraNoteEnabled: Boolean = false,
+    val isReserveUpcomingChargesEnabled: Boolean = false,
+    val isNewCategoryTagEnabled: Boolean = false,
     val notificationHour: Int = 9,
     val notificationMinute: Int = 0,
     val recurrentNotificationHour: Int = 8,
@@ -66,8 +81,24 @@ data class SettingsUiState(
     val isCensored: Boolean = false,
     val periodMappingMode: PeriodMappingMode = PeriodMappingMode.ACTIVE_BUDGET,
     val savingsPreferences: SavingsPreferences = SavingsPreferences.DEFAULT,
+    val savingsReminderEnabled: Boolean = false,
+    val categories: List<Category> = emptyList(),
+    val currencyCode: String = "USD",
     val creditCardCutoffDay: Int? = null,
+    val syncFolderName: String? = null,
+    val syncStatus: SyncStatus? = null,
 )
+
+data class SyncStatus(
+    val code: String,
+    val atMillis: Long,
+    val detail: String,
+)
+
+sealed interface CsvImportDialog {
+    data class Preview(val uri: String, val summary: CsvImportPreview) : CsvImportDialog
+    data object Unreadable : CsvImportDialog
+}
 
 sealed interface SettingsUiEffect {
     data object NavigateToBugReport : SettingsUiEffect
@@ -81,16 +112,27 @@ class SettingsViewModel @Inject constructor(
     private val budgetRepository: BudgetRepository,
     private val updateNotificationTimeUseCase: UpdatePeriodEndNotificationTimeUseCase,
     private val censorManager: CensorManager,
+    private val syncGoalPocket: SyncGoalPocketUseCase,
 ) : ViewModel() {
 
     private val _notificationPermissionGranted = MutableStateFlow(false)
+    private val syncFolderLabel = settingsRepository
+        .observeString(CsvSyncWorker.SYNC_FOLDER_URI_KEY)
+        .map { folderDisplayName(it) }
+
+    private val syncStatus = settingsRepository
+        .observeString(CsvSyncWorker.SYNC_STATUS_KEY)
+        .map { raw -> raw?.ifBlank { null }?.let(::parseSyncStatus) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.observeSettings(),
-        budgetRepository.getBudgetSettings(),
+        combine(budgetRepository.getBudgetSettings(), budgetRepository.getActiveCategories()) { budget, categories ->
+            budget to categories
+        },
         censorManager.isCensored,
-        _notificationPermissionGranted
-    ) { settings, budgetSettings, isCensored, permissionGranted ->
+        _notificationPermissionGranted,
+        combine(syncFolderLabel, syncStatus) { label, status -> label to status }
+    ) { settings, (budgetSettings, categories), isCensored, permissionGranted, sync ->
         SettingsUiState(
             currentTheme = when (settings.themeMode) {
                 ThemeMode.LIGHT -> "Light"
@@ -110,12 +152,15 @@ class SettingsViewModel @Inject constructor(
             currentColorScheme = settings.colorScheme,
             isMaterialYouEnabled = settings.dynamicColorEnabled,
             isRoundedFontEnabled = settings.isRoundedFontEnabled,
+            isAmoledEnabled = settings.isAmoledEnabled,
             isCreditQuickToggleEnabled = settings.isCreditQuickToggleEnabled,
             showPastTransactions = settings.showPastTransactions,
             isCategoryPickerDirectPopupEnabled = settings.categoryPickerDirectPopupEnabled,
             isCategoryGridModeEnabled = settings.categoryGridModeEnabled,
+            isExtraNoteEnabled = settings.extraNoteEnabled,
+            isReserveUpcomingChargesEnabled = settings.reserveUpcomingChargesEnabled,
+            isNewCategoryTagEnabled = settings.newCategoryTagEnabled,
             currentLanguage = settings.language,
-            recurrentPaymentsViewMode = settings.recurrentPaymentsViewMode,
             notificationHour = settings.notificationHour,
             notificationMinute = settings.notificationMinute,
             recurrentNotificationHour = settings.recurrentNotificationHour,
@@ -129,7 +174,12 @@ class SettingsViewModel @Inject constructor(
             isCensored = isCensored,
             periodMappingMode = settings.periodMappingMode,
             savingsPreferences = settings.savingsPreferences,
-            creditCardCutoffDay = budgetSettings?.creditCardCutoffDay
+            savingsReminderEnabled = settings.savingsReminderEnabled,
+            categories = categories,
+            currencyCode = budgetSettings?.currencyCode ?: "USD",
+            creditCardCutoffDay = budgetSettings?.creditCardCutoffDay,
+            syncFolderName = sync.first,
+            syncStatus = sync.second
         )
     }.stateIn(
         scope = viewModelScope,
@@ -140,11 +190,51 @@ class SettingsViewModel @Inject constructor(
     private val _effects = MutableStateFlow<SettingsUiEffect?>(null)
     val effects: StateFlow<SettingsUiEffect?> = _effects.asStateFlow()
 
+    private val _importDialog = MutableStateFlow<CsvImportDialog?>(null)
+    val importDialog: StateFlow<CsvImportDialog?> = _importDialog.asStateFlow()
+
     private var csvTransferManager: CsvTransferManager? = null
     private var importLauncher: ActivityResultLauncher<Array<String>>? = null
 
     init {
         refreshNotificationPermission()
+    }
+
+    private fun parseSyncStatus(raw: String): SyncStatus? {
+        val parts = raw.split(CsvSyncWorker.STATUS_SEPARATOR)
+        val code = parts.getOrNull(0)?.ifBlank { null } ?: return null
+        return SyncStatus(
+            code = code,
+            atMillis = parts.getOrNull(1)?.toLongOrNull() ?: 0L,
+            detail = parts.drop(2).joinToString(CsvSyncWorker.STATUS_SEPARATOR),
+        )
+    }
+
+    private suspend fun folderDisplayName(treeUri: String?): String? {
+        val uri = treeUri?.ifBlank { null }?.toUri() ?: return null
+
+        return withContext(Dispatchers.IO) {
+            val fallback = uri.lastPathSegment
+                ?.substringAfterLast(':')
+                ?.substringAfterLast('/')
+                ?.ifBlank { null }
+
+            runCatching {
+                val document = DocumentsContract.buildDocumentUriUsingTree(
+                    uri,
+                    DocumentsContract.getTreeDocumentId(uri)
+                )
+                context.contentResolver.query(
+                    document,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()?.ifBlank { null } ?: fallback
+        }
     }
 
     fun refreshNotificationPermission() {
@@ -224,7 +314,11 @@ class SettingsViewModel @Inject constructor(
     fun onLanguageChange(language: String) {
         viewModelScope.launch {
             settingsRepository.setLanguage(language)
-            val appLocale: LocaleListCompat = LocaleListCompat.forLanguageTags(language)
+            val appLocale: LocaleListCompat = if (language == "system") {
+                LocaleListCompat.getEmptyLocaleList()
+            } else {
+                LocaleListCompat.forLanguageTags(language)
+            }
             AppCompatDelegate.setApplicationLocales(appLocale)
         }
     }
@@ -241,6 +335,14 @@ class SettingsViewModel @Inject constructor(
         val newValue = !uiState.value.isRoundedFontEnabled
         viewModelScope.launch {
             settingsRepository.setRoundedFontEnabled(newValue)
+        }
+    }
+
+    fun onAmoledToggle() {
+        val newValue = !uiState.value.isAmoledEnabled
+        context.isAmoledEnabled = newValue
+        viewModelScope.launch {
+            settingsRepository.setAmoledEnabled(newValue)
         }
     }
 
@@ -285,9 +387,24 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun onRecurrentPaymentsViewModeChange(mode: RecurrentPaymentsViewMode) {
+    fun onExtraNoteToggle() {
+        val newValue = !uiState.value.isExtraNoteEnabled
         viewModelScope.launch {
-            settingsRepository.setRecurrentPaymentsViewMode(mode)
+            settingsRepository.setExtraNoteEnabled(newValue)
+        }
+    }
+
+    fun onReserveUpcomingChargesToggle() {
+        val newValue = !uiState.value.isReserveUpcomingChargesEnabled
+        viewModelScope.launch {
+            settingsRepository.setReserveUpcomingChargesEnabled(newValue)
+        }
+    }
+
+    fun onNewCategoryTagToggle() {
+        val newValue = !uiState.value.isNewCategoryTagEnabled
+        viewModelScope.launch {
+            settingsRepository.setNewCategoryTagEnabled(newValue)
         }
     }
 
@@ -313,7 +430,20 @@ class SettingsViewModel @Inject constructor(
 
     fun onSavingsPreferencesChange(prefs: SavingsPreferences) {
         viewModelScope.launch {
+            val previous = settingsRepository.observeSettings().first().savingsPreferences
             settingsRepository.setSavingsPreferences(prefs)
+            syncGoalPocket(previous, prefs)
+        }
+    }
+
+    fun onSetCategoryLimit(name: String, amount: BigDecimal?, unit: CategoryLimitUnit) {
+        val limit = amount?.takeIf { it.signum() > 0 }?.let { CategoryLimit(it, unit) }
+        viewModelScope.launch { budgetRepository.setCategoryLimit(name, limit) }
+    }
+
+    fun onSavingsReminderToggle(enabled: Boolean) {
+        viewModelScope.launch {
+            updateNotificationTimeUseCase.setSavingsReminderEnabled(enabled)
         }
     }
 
@@ -340,6 +470,25 @@ class SettingsViewModel @Inject constructor(
         importLauncher?.launch(arrayOf("text/*", "text/csv", "application/csv"))
     }
 
+    fun onSyncFolderResult(uri: Uri?) {
+        uri ?: return
+        viewModelScope.launch {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }.onFailure { return@launch }
+
+            settingsRepository.setString(
+                CsvSyncWorker.SYNC_FOLDER_URI_KEY,
+                uri.toString()
+            )
+            CsvSyncWorker.syncNow(context)
+        }
+    }
+
     fun onImportResult(uri: Uri?) {
         uri ?: return
         viewModelScope.launch {
@@ -349,8 +498,24 @@ class SettingsViewModel @Inject constructor(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            csvTransferManager?.enqueueImport(uri.toString())
+            val manager = csvTransferManager ?: return@launch
+            val uriString = uri.toString()
+            _importDialog.value = runCatching { manager.previewImport(uriString) }
+                .fold(
+                    onSuccess = { CsvImportDialog.Preview(uriString, it) },
+                    onFailure = { CsvImportDialog.Unreadable },
+                )
         }
+    }
+
+    fun onConfirmImport() {
+        val preview = _importDialog.value as? CsvImportDialog.Preview ?: return
+        _importDialog.value = null
+        if (!preview.summary.blocked) csvTransferManager?.enqueueImport(preview.uri)
+    }
+
+    fun onDismissImport() {
+        _importDialog.value = null
     }
 
     fun onResetTutorial() {

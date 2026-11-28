@@ -28,7 +28,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.Transaction
-import com.serranoie.app.minus.presentation.ui.history.RecurrentPaymentsViewMode
 import com.serranoie.app.minus.presentation.ui.theme.component.WavyDivider
 import com.serranoie.app.minus.presentation.ui.theme.component.date.DayTotalItem
 import com.serranoie.app.minus.presentation.ui.theme.component.expense.SwipeableUpcomingRecurrentItem
@@ -37,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.tooling.preview.Preview
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import java.time.LocalDate
+import java.time.LocalTime
 import java.text.NumberFormat
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.tooling.preview.PreviewLightDark
@@ -49,7 +49,6 @@ internal fun LazyListScope.futureRecurrentSection(
     showOutOfPeriodSubscriptions: Boolean,
     expandedTransactionId: Long?,
     onToggleShowOutOfPeriodSubscriptions: () -> Unit,
-    recurrentPaymentsViewMode: RecurrentPaymentsViewMode,
     currencyFormat: NumberFormat,
     onDelete: (Transaction) -> Unit,
     onEdit: (Transaction) -> Unit,
@@ -101,8 +100,6 @@ internal fun LazyListScope.futureRecurrentSection(
             Column {
                 RecurrentItemsContent(
                     items = futureRecurrentOutOfPeriod,
-                    recurrentPaymentsViewMode = recurrentPaymentsViewMode,
-                    currencyFormat = currencyFormat,
                     verticalItem = { _, item, position ->
                         SwipeableUpcomingRecurrentItem(
                             item = item,
@@ -113,25 +110,31 @@ internal fun LazyListScope.futureRecurrentSection(
                             isExpanded = expandedTransactionId == item.transaction.id,
                             onDelete = { onDelete(item.transaction) },
                             onEdit = { onEdit(item.transaction) },
-                            onMarkAsPaid = { onMarkAsPaid(item.transaction) },
+                            onMarkAsPaid = {
+                                onMarkAsPaid(
+                                    item.transaction.copy(
+                                        date = item.nextChargeDate.atTime(
+                                            item.transaction.date?.toLocalTime() ?: LocalTime.MIDNIGHT
+                                        ),
+                                        sourceTransactionId = item.transaction.sourceTransactionId
+                                            ?: item.transaction.id,
+                                    )
+                                )
+                            },
                             onClick = { onClick(item.transaction) },
                             creditCardCutoffDay = creditCardCutoffDay,
                         )
                     },
-                    horizontalKeyPrefix = "future",
-                    onClick = onClick,
                 )
 
-                if (recurrentPaymentsViewMode == RecurrentPaymentsViewMode.VERTICAL_LIST) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    DayTotalItem(
-                        total = futureTotal,
-                        currencyFormat = currencyFormat,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
+                Spacer(modifier = Modifier.height(8.dp))
+                DayTotalItem(
+                    total = futureTotal,
+                    currencyFormat = currencyFormat,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
             }
         }
     }

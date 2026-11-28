@@ -1,12 +1,18 @@
 package com.serranoie.app.minus.presentation.ui.editor.sheets.split
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +54,7 @@ fun CalculatedSplitCard(
     totalDays: Int = 0,
     daysRemaining: Int = 0,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     val formattedAmount = currencyFormat.format(allocation)
     val periodBlockDays = periodCache.periodBlockDays()
@@ -61,7 +68,7 @@ fun CalculatedSplitCard(
     )
 
     val briefText = when (splitMode) {
-        BudgetSplitMode.STATIC -> {
+        BudgetSplitMode.STATIC, BudgetSplitMode.CARRY_OVER, BudgetSplitMode.ASK_ME -> {
             val blockCount = if (periodBlockDays > 0) {
                 (totalDays / periodBlockDays).coerceAtLeast(1)
             } else 1
@@ -74,25 +81,22 @@ fun CalculatedSplitCard(
         }
 
         BudgetSplitMode.DYNAMIC -> {
-            val blockCount = blocksRemaining(daysRemaining, periodBlockDays)
             stringResource(
                 R.string.budget_split_helper_dynamic_brief,
                 currencyFormat.format(remaining),
-                blockCount,
-                periodWord,
+                daysRemaining,
+                stringResource(R.string.budget_split_period_daily),
             )
         }
     }
 
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(BUDGET_PERIOD_CALCULATED_CARD_TAG),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        ),
-        shape = MaterialTheme.shapes.large,
-    ) {
+    val cardModifier = modifier
+        .fillMaxWidth()
+        .testTag(BUDGET_PERIOD_CALCULATED_CARD_TAG)
+    val cardColors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+    )
+    val content: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -108,17 +112,44 @@ fun CalculatedSplitCard(
                 text = formattedAmount,
                 style = MaterialTheme.typography.headlineSmallEmphasized,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
                 modifier = Modifier.censor(),
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = briefText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
-                textAlign = TextAlign.Center,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            ) {
+                if (onClick != null) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = if (onClick != null) stringResource(R.string.budget_formula_card_tap_hint) else briefText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
+    }
+
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = cardModifier,
+            colors = cardColors,
+            shape = MaterialTheme.shapes.large,
+        ) { content() }
+    } else {
+        Card(
+            modifier = cardModifier,
+            colors = cardColors,
+            shape = MaterialTheme.shapes.large,
+        ) { content() }
     }
 }
 
@@ -133,7 +164,8 @@ private fun CalculatedSplitCardPreview() {
             currencyFormat = NumberFormat.getCurrencyInstance(Locale.US),
             totalBudget = BigDecimal("22000.00"),
             totalDays = 30,
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier.padding(16.dp),
+            onClick = {},
         )
     }
 }

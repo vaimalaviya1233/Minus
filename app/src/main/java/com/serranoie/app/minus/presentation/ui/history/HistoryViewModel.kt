@@ -1,17 +1,23 @@
 ﻿package com.serranoie.app.minus.presentation.ui.history
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.serranoie.app.minus.R
 import com.serranoie.app.minus.data.repository.SettingsRepository
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.Category
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.domain.model.UserSettings
+import com.serranoie.app.minus.domain.usecase.GetCurrentPeriodIdUseCase
 import com.serranoie.app.minus.domain.usecase.ObserveCurrentPeriodBoundaryUseCase
 import com.serranoie.app.minus.domain.usecase.PersistBudgetSettingsUseCase
 import com.serranoie.app.minus.presentation.ui.budget.BudgetStateCalculator
 import com.serranoie.app.minus.presentation.ui.budget.BudgetTransactionHandler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -21,12 +27,18 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import logcat.logcat
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.util.Locale
 import javax.inject.Inject
+
+private const val TAG = "HistoryViewModel"
 
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
@@ -35,9 +47,11 @@ class HistoryViewModel @Inject constructor(
     private val budgetStateCalculator: BudgetStateCalculator,
     private val observeCurrentPeriodBoundaryUseCase: ObserveCurrentPeriodBoundaryUseCase,
     private val persistBudgetSettingsUseCase: PersistBudgetSettingsUseCase,
+    private val getCurrentPeriodIdUseCase: GetCurrentPeriodIdUseCase,
+    @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
-    private val _expandedDates = MutableStateFlow(emptySet<LocalDate>())
+    private val _expandedDates = MutableStateFlow<Set<LocalDate>?>(null)
     private val _editingTransaction = MutableStateFlow<Transaction?>(null)
     private val _recurrentToDelete = MutableStateFlow<Transaction?>(null)
     private val _recurrentToEdit = MutableStateFlow<Transaction?>(null)
@@ -48,11 +62,20 @@ class HistoryViewModel @Inject constructor(
     private val _lockSwipeable = MutableStateFlow(true)
     private val _expandedTransactionId = MutableStateFlow<Long?>(null)
     private val _pendingRemovedTransactions = MutableStateFlow(emptyMap<Long, Transaction>())
+    private val _searchQuery = MutableStateFlow("")
+    private val _searchFilter = MutableStateFlow(HistorySearchFilter())
+
+    @OptIn(FlowPreview::class)
+    private val appliedSearchQuery = _searchQuery
+        .debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS }
+        .distinctUntilChanged()
 
     private val _effects = MutableSharedFlow<HistoryUiEffect>()
     val effects: SharedFlow<HistoryUiEffect> = _effects.asSharedFlow()
 
-    private var autoDismissJob: Job? = null
+    private val deleteJobs = mutableMapOf<Long, Job>()
+    private var wasSearching = false
+    private var listReveals = 0
 
     private val uiInputs = combine(
         listOf(
@@ -66,11 +89,13 @@ class HistoryViewModel @Inject constructor(
             _showUpcomingRecurrentInPeriod,
             _lockSwipeable,
             _expandedTransactionId,
-            _pendingRemovedTransactions
+            _pendingRemovedTransactions,
+            appliedSearchQuery,
+            _searchFilter,
         )
     ) { array ->
         UIInputs(
-            expandedDates = array[0] as Set<LocalDate>,
+            expandedDates = array[0] as Set<LocalDate>?,
             editingTransaction = array[1] as Transaction?,
             recurrentToDelete = array[2] as Transaction?,
             recurrentToEdit = array[3] as Transaction?,
@@ -80,7 +105,9 @@ class HistoryViewModel @Inject constructor(
             showUpcomingRecurrentInPeriod = array[7] as Boolean,
             lockSwipeable = array[8] as Boolean,
             expandedTransactionId = array[9] as Long?,
-            pendingRemovedTransactions = array[10] as Map<Long, Transaction>
+            pendingRemovedTransactions = array[10] as Map<Long, Transaction>,
+            searchQuery = array[11] as String,
+            searchFilter = array[12] as HistorySearchFilter,
         )
     }
 
@@ -90,6 +117,8 @@ class HistoryViewModel @Inject constructor(
         observeCurrentPeriodBoundaryUseCase(),
         settingsRepository.observeSettings(),
         budgetTransactionHandler.budgetRepository.getActiveCategories(),
+        budgetTransactionHandler.budgetRepository.getAllCategories(),
+        budgetTransactionHandler.budgetRepository.getPaidRecurrentOccurrences(),
         uiInputs
     ) { array ->
         val transactions = array[0] as List<Transaction>
@@ -99,7 +128,11 @@ class HistoryViewModel @Inject constructor(
         val userSettings = array[3] as UserSettings?
         @Suppress("UNCHECKED_CAST")
         val categories = array[4] as List<Category>
-        val inputs = array[5] as UIInputs
+        @Suppress("UNCHECKED_CAST")
+        val allCategories = array[5] as List<Category>
+        @Suppress("UNCHECKED_CAST")
+        val paidOccurrences = array[6] as Set<PaidRecurrentOccurrence>
+        val inputs = array[7] as UIInputs
 
         calculateHistoryUiState(
             transactions = transactions,
@@ -108,8 +141,12 @@ class HistoryViewModel @Inject constructor(
             currentPeriodId = periodBoundary.second,
             userSettings = userSettings,
             categories = categories,
+            allCategories = allCategories,
+            paidOccurrences = paidOccurrences,
             inputs = inputs
         )
+    }.combine(_searchQuery) { state, typed ->
+        state.copy(isSearchPending = typed.isNotBlank() && typed.trim() != state.searchQuery.trim())
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -137,9 +174,16 @@ class HistoryViewModel @Inject constructor(
             is HistoryUiIntent.DeleteTransaction -> deleteTransaction(intent.transaction)
             is HistoryUiIntent.SaveEditedTransaction -> saveEditedTransaction(intent.transaction)
             is HistoryUiIntent.ConfirmDeleteRecurrent -> confirmDeleteRecurrent(intent.transaction)
+            is HistoryUiIntent.MarkTransactionAsPaid -> markTransactionAsPaid(intent.transaction)
             is HistoryUiIntent.SetLockSwipeable -> _lockSwipeable.value = intent.locked
             is HistoryUiIntent.ToggleExpandedTransaction -> toggleExpandedTransaction(intent.transactionId)
             is HistoryUiIntent.UpdateCreditCutoffDay -> updateCreditCutoffDay(intent.day)
+            is HistoryUiIntent.SetSearchQuery -> _searchQuery.value = intent.query
+            is HistoryUiIntent.SetSearchFilter -> _searchFilter.value = intent.filter
+            is HistoryUiIntent.ClearSearch -> {
+                _searchQuery.value = ""
+                _searchFilter.value = HistorySearchFilter()
+            }
         }
     }
 
@@ -162,22 +206,36 @@ class HistoryViewModel @Inject constructor(
     }
 
     private fun deleteTransaction(transaction: Transaction) {
-        autoDismissJob?.cancel()
+        deleteJobs[transaction.id]?.cancel()
         _pendingRemovedTransactions.update { it + (transaction.id to transaction) }
-        autoDismissJob = viewModelScope.launch {
+        deleteJobs[transaction.id] = viewModelScope.launch {
             delay(EXIT_ANIMATION_DURATION_MS)
-            budgetTransactionHandler.deleteTransaction(transaction)
+            val result = budgetTransactionHandler.deleteTransaction(transaction)
             _pendingRemovedTransactions.update { it - transaction.id }
+            deleteJobs -= transaction.id
+            if (result.isFailure) {
+                logcat(TAG) { "deleteTransaction failed for id=${transaction.id}: ${result.exceptionOrNull()}" }
+                _effects.emit(
+                    HistoryUiEffect.ShowSnackbar(
+                        context.getString(R.string.history_snackbar_delete_transaction_failed)
+                    )
+                )
+            }
         }
     }
 
     private fun saveEditedTransaction(transaction: Transaction) {
         viewModelScope.launch {
-            val success = budgetTransactionHandler.editTransaction(transaction)
-            if (success) {
+            val result = budgetTransactionHandler.editTransaction(transaction)
+            if (result.isSuccess) {
                 _editingTransaction.value = null
             } else {
-                _effects.emit(HistoryUiEffect.ShowSnackbar("Could not save transaction"))
+                logcat(TAG) { "saveEditedTransaction failed for id=${transaction.id}: ${result.exceptionOrNull()}" }
+                _effects.emit(
+                    HistoryUiEffect.ShowSnackbar(
+                        context.getString(R.string.history_snackbar_save_transaction_failed)
+                    )
+                )
             }
         }
     }
@@ -186,18 +244,38 @@ class HistoryViewModel @Inject constructor(
         viewModelScope.launch {
             _recurrentToDelete.value = null
             _showDeleteRecurrentDialog.value = false
-            budgetTransactionHandler.deleteTransaction(transaction)
+            val result = budgetTransactionHandler.deleteTransaction(transaction)
+            if (result.isFailure) {
+                logcat(TAG) { "confirmDeleteRecurrent failed for id=${transaction.id}: ${result.exceptionOrNull()}" }
+                _effects.emit(
+                    HistoryUiEffect.ShowSnackbar(
+                        context.getString(R.string.history_snackbar_delete_recurrent_failed)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun markTransactionAsPaid(transaction: Transaction) {
+        viewModelScope.launch {
+            val activePeriodId = getCurrentPeriodIdUseCase().takeIf { it > 0L }
+                ?: uiState.value.currentPeriodId
+            val result = budgetTransactionHandler.markRecurrentOccurrencePaid(transaction, activePeriodId)
+            if (result.isFailure) {
+                _effects.emit(
+                    HistoryUiEffect.ShowSnackbar(
+                        context.getString(R.string.history_snackbar_mark_paid_failed)
+                    )
+                )
+            }
         }
     }
 
     private fun toggleExpandedDate(date: LocalDate) {
+        if (uiState.value.searchQuery.isNotBlank() || uiState.value.searchFilter.isActive) return
         _expandedDates.update { expanded ->
-            val currentExpanded = if (expanded.isEmpty()) {
-                uiState.value.expandedDates
-            } else {
-                expanded
-            }
-            if (currentExpanded.contains(date)) currentExpanded - date else currentExpanded + date
+            val base = expanded ?: uiState.value.expandedDates
+            if (base.contains(date)) base - date else base + date
         }
     }
 
@@ -208,6 +286,8 @@ class HistoryViewModel @Inject constructor(
         currentPeriodId: Long,
         userSettings: UserSettings?,
         categories: List<Category>,
+        allCategories: List<Category>,
+        paidOccurrences: Set<PaidRecurrentOccurrence>,
         inputs: UIInputs
     ): HistoryUiState {
         val displayTx = buildDisplayTransactions(transactions, inputs.pendingRemovedTransactions)
@@ -215,7 +295,6 @@ class HistoryViewModel @Inject constructor(
         val startDate = budgetSettings?.startDate ?: LocalDate.now().minusDays(30)
         val endDate = budgetSettings?.getPeriodEndDate() ?: LocalDate.now()
         val today = LocalDate.now()
-        val previousPeriodId = currentPeriodId - 1
 
         val (currentPeriodTx, pastPeriodTx) = splitPeriodTransactions(
             transactions = displayTx,
@@ -223,7 +302,6 @@ class HistoryViewModel @Inject constructor(
             budgetEndDate = endDate,
             currentPeriodStartedAtMillis = currentPeriodStartedAtMillis,
             currentPeriodId = currentPeriodId,
-            previousPeriodId = previousPeriodId,
         )
 
         val budgetState = budgetSettings?.let { s ->
@@ -233,7 +311,11 @@ class HistoryViewModel @Inject constructor(
                 currentPeriodId = currentPeriodId,
                 currentPeriodStartedAtMillis = currentPeriodStartedAtMillis,
             )
-            budgetStateCalculator.calculateBudgetState(s, periodTransactions, today)
+            budgetStateCalculator.calculateBudgetState(
+                s, periodTransactions, today, paidOccurrences, transactions,
+                reserveUpcomingCharges = userSettings?.reserveUpcomingChargesEnabled == true,
+                leftoverChoices = userSettings?.leftoverChoices.orEmpty(),
+            )
         }
 
         val (upcomingInPeriod, futureOutOfPeriod) = buildUpcomingRecurrentItems(
@@ -241,6 +323,7 @@ class HistoryViewModel @Inject constructor(
             budgetStartDate = startDate,
             budgetEndDate = endDate,
             today = today,
+            paidOccurrences = paidOccurrences,
         )
 
         val groupedCurrent = buildGroupedCurrentTransactions(
@@ -249,25 +332,41 @@ class HistoryViewModel @Inject constructor(
             budgetStartDate = startDate,
             budgetEndDate = endDate,
             today = today,
+            paidOccurrences = paidOccurrences,
         )
 
-        val groupedPast = if (userSettings?.showPastTransactions == false) {
-            emptyMap()
-        } else {
-            groupTransactionsByDate(pastPeriodTx)
-        }
+        val allGroupedPast = groupTransactionsByDate(pastPeriodTx)
+        val groupedPast = if (userSettings?.showPastTransactions == false) emptyMap() else allGroupedPast
 
         val creditOwed = transactions.filter { it.isCredit && !it.isDeleted && !it.isCreditPaid }
             .sumOf { it.amount }
         val remainingBudget = budgetState?.remainingToday ?: BigDecimal.ZERO
         val debtAdjustedBalance = remainingBudget.subtract(creditOwed)
 
-        // Auto-expand first date group on initial load
-        val autoExpanded = if (inputs.expandedDates.isEmpty()) {
-            groupedCurrent.keys.filterNotNull().sortedDescending().take(1).toSet()
+        val autoExpanded = inputs.expandedDates
+            ?: groupedCurrent.keys.filterNotNull().sortedDescending().take(1).toSet()
+
+        val query = inputs.searchQuery.trim()
+        val filter = inputs.searchFilter
+        val searchResults = if (query.isNotEmpty() || filter.isActive) {
+            val matcher = historySearchMatcher(
+                query = query,
+                locale = Locale.getDefault(),
+                categoryNames = allCategories.associate { it.id to it.name },
+                searchDescriptions = filter.searchDescriptions,
+                searchCategoryNames = filter.searchCategoryNames,
+            )
+            groupTransactionsByDate(
+                (groupedCurrent.values.flatten() + allGroupedPast.values.flatten())
+                    .filter { filter.matches(it) && (query.isEmpty() || matcher(it)) }
+            )
         } else {
-            inputs.expandedDates
+            null
         }
+
+        val searching = searchResults != null
+        if (wasSearching && !searching) listReveals++
+        wasSearching = searching
 
         return HistoryUiState(
             budgetSettings = budgetSettings,
@@ -275,7 +374,12 @@ class HistoryViewModel @Inject constructor(
             currentPeriodId = currentPeriodId,
             currentPeriodStartedAtMillis = currentPeriodStartedAtMillis,
             isCreditQuickToggleEnabled = userSettings?.isCreditQuickToggleEnabled ?: false,
+            isExtraNoteEnabled = userSettings?.extraNoteEnabled ?: false,
             showPastTransactionsSetting = userSettings?.showPastTransactions ?: true,
+            showTutorial = userSettings != null &&
+                userSettings.tutorialBoxCompleted &&
+                !userSettings.historyTutorialCompleted &&
+                groupedCurrent.values.any { it.isNotEmpty() },
             tags = categories.map { it.name },
             transactions = transactions,
             editingTransaction = inputs.editingTransaction,
@@ -284,25 +388,31 @@ class HistoryViewModel @Inject constructor(
             recurrentToEdit = inputs.recurrentToEdit,
             showDeleteRecurrentDialog = inputs.showDeleteRecurrentDialog,
             expandedTransactionId = inputs.expandedTransactionId,
-            expandedDates = autoExpanded,
+            expandedDates = searchResults?.keys?.filterNotNull()?.toSet() ?: autoExpanded,
             showPastPeriod = inputs.showPastPeriod,
             showOutOfPeriodSubscriptions = inputs.showOutOfPeriodSubscriptions,
             showUpcomingRecurrentInPeriod = inputs.showUpcomingRecurrentInPeriod,
             lockSwipeable = inputs.lockSwipeable,
-            recurrentPaymentsViewMode = userSettings?.recurrentPaymentsViewMode
-                ?: RecurrentPaymentsViewMode.VERTICAL_LIST,
+            searchQuery = inputs.searchQuery,
+            searchFilter = filter,
+            listRevealKey = listReveals,
+            searchFilterCategories = categories,
+            searchResultCount = searchResults?.values?.sumOf { it.size } ?: 0,
+            searchResultTotal = searchResults?.values?.flatten().orEmpty()
+                .filter { it.amount > BigDecimal.ZERO }
+                .sumOf { it.amount },
             displayTransactions = displayTx,
-            groupedCurrentTransactions = groupedCurrent,
-            groupedPastTransactions = groupedPast,
-            upcomingRecurrentInPeriod = upcomingInPeriod,
-            futureRecurrentOutOfPeriod = futureOutOfPeriod,
+            groupedCurrentTransactions = searchResults ?: groupedCurrent,
+            groupedPastTransactions = if (searchResults != null) emptyMap() else groupedPast,
+            upcomingRecurrentInPeriod = if (searchResults != null) emptyList() else upcomingInPeriod,
+            futureRecurrentOutOfPeriod = if (searchResults != null) emptyList() else futureOutOfPeriod,
             creditOwed = creditOwed,
             debtAdjustedBalance = debtAdjustedBalance,
         )
     }
 
     private data class UIInputs(
-        val expandedDates: Set<LocalDate>,
+        val expandedDates: Set<LocalDate>?,
         val editingTransaction: Transaction?,
         val recurrentToDelete: Transaction?,
         val recurrentToEdit: Transaction?,
@@ -312,15 +422,18 @@ class HistoryViewModel @Inject constructor(
         val showUpcomingRecurrentInPeriod: Boolean,
         val lockSwipeable: Boolean,
         val expandedTransactionId: Long?,
-        val pendingRemovedTransactions: Map<Long, Transaction>
+        val pendingRemovedTransactions: Map<Long, Transaction>,
+        val searchQuery: String,
+        val searchFilter: HistorySearchFilter,
     )
 
     companion object {
         private const val EXIT_ANIMATION_DURATION_MS = 600L
+        private const val SEARCH_DEBOUNCE_MS = 225L
     }
 
     override fun onCleared() {
         super.onCleared()
-        autoDismissJob?.cancel()
+        deleteJobs.values.forEach { it.cancel() }
     }
 }

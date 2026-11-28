@@ -423,7 +423,6 @@ private fun MockPillScreen(state: SettingsUiState) {
                                 "Expressive" -> MaterialTheme.typography.titleLargeEmphasized
                                 else -> MaterialTheme.typography.titleLarge
                             },
-                            fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(2.dp))
                         Box(
@@ -520,7 +519,8 @@ private fun AppearanceMockupContainer(
         dynamicColor = state.isMaterialYouEnabled,
         typographyMode = typographyMode,
         appColorScheme = state.currentColorScheme,
-        contrastMode = contrastMode
+        contrastMode = contrastMode,
+        isAmoledEnabled = state.isAmoledEnabled
     ) {
         Surface(
             modifier = Modifier

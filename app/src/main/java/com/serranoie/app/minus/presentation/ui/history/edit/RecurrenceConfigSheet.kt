@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,7 +56,9 @@ import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.bodySmallCondensed
+import com.serranoie.app.minus.presentation.ui.theme.component.date.PersianDateCaption
 import com.serranoie.app.minus.presentation.ui.theme.labelMediumCondensed
+import com.serranoie.app.minus.presentation.util.font.format.localizedFormatter
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -73,6 +76,7 @@ internal fun RecurrenceConfigSheet(
         isRecurrent: Boolean, frequency: RecurrentFrequency, subscriptionDay: Int, endDate: LocalDate
     ) -> Unit,
     onDismiss: () -> Unit,
+    onceDate: LocalDate = recurrentEndDate,
 ) {
     var showEndDatePicker by remember { mutableStateOf(false) }
     var localIsRecurrent by remember(isRecurrent) { mutableStateOf(isRecurrent) }
@@ -81,7 +85,7 @@ internal fun RecurrenceConfigSheet(
     var localRecurrentEndDate by remember(recurrentEndDate) { mutableStateOf(recurrentEndDate) }
     val today = LocalDate.now()
     val maxSelectableDate = today.plusMonths(12)
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault()) }
+    val dateFormatter = remember { localizedFormatter("dd MMM yyyy", Locale.getDefault()) }
 
     Column(
         modifier = Modifier
@@ -111,11 +115,13 @@ internal fun RecurrenceConfigSheet(
             )
 
             val options = listOf(
+                stringResource(R.string.recurrent_frequency_once),
                 stringResource(R.string.recurrent_frequency_weekly),
                 stringResource(R.string.recurrent_frequency_biweekly),
                 stringResource(R.string.recurrent_frequency_monthly)
             )
             val frequencies = listOf(
+                RecurrentFrequency.ONCE,
                 RecurrentFrequency.WEEKLY,
                 RecurrentFrequency.BIWEEKLY,
                 RecurrentFrequency.MONTHLY,
@@ -127,13 +133,14 @@ internal fun RecurrenceConfigSheet(
                 horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
             ) {
                 val modifiers =
-                    listOf(Modifier.weight(1f), Modifier.weight(1.5f), Modifier.weight(1f))
+                    listOf(Modifier.weight(1f), Modifier.weight(1f), Modifier.weight(1.25f), Modifier.weight(1.1f))
 
                 options.forEachIndexed { index, label ->
                     ToggleButton(
                         checked = selectedIndex == index,
                         onCheckedChange = { localSelectedFrequency = frequencies[index] },
                         modifier = modifiers[index].semantics { role = Role.RadioButton },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                         shapes = when (index) {
                             0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                             options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
@@ -155,6 +162,7 @@ internal fun RecurrenceConfigSheet(
                 Spacer(Modifier.height(16.dp))
             }
 
+            if (localSelectedFrequency != RecurrentFrequency.ONCE) {
             Text(
                 text = stringResource(R.string.limit_date),
                 style = MaterialTheme.typography.labelMediumCondensed,
@@ -162,7 +170,7 @@ internal fun RecurrenceConfigSheet(
             )
 
             OutlinedTextField(
-                value = localRecurrentEndDate.format(dateFormatter),
+                value = localRecurrentEndDate.let(dateFormatter),
                 onValueChange = {},
                 readOnly = true,
                 placeholder = { Text(stringResource(R.string.date_placeholder)) },
@@ -185,6 +193,7 @@ internal fun RecurrenceConfigSheet(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
+            }
 
             OutlinedCard(
                 modifier = Modifier
@@ -214,7 +223,11 @@ internal fun RecurrenceConfigSheet(
                         text = buildRecurrentSummary(
                             frequency = localSelectedFrequency,
                             selectedDay = localSubscriptionDay,
-                            selectedEndDate = localRecurrentEndDate,
+                            selectedEndDate = if (localSelectedFrequency == RecurrentFrequency.ONCE) {
+                                onceDate
+                            } else {
+                                localRecurrentEndDate
+                            },
                             formatter = dateFormatter,
                         ),
                         style = MaterialTheme.typography.bodySmallCondensed,
@@ -274,6 +287,7 @@ internal fun RecurrenceConfigSheet(
             }
         }) {
             DatePicker(state = datePickerState)
+            PersianDateCaption(datePickerState.selectedDateMillis)
         }
     }
 }
@@ -322,10 +336,11 @@ private fun buildRecurrentSummary(
     frequency: RecurrentFrequency,
     selectedDay: Int,
     selectedEndDate: LocalDate,
-    formatter: DateTimeFormatter
+    formatter: (LocalDate) -> String
 ): String {
-    val formattedDate = selectedEndDate.format(formatter)
+    val formattedDate = selectedEndDate.let(formatter)
     return when (frequency) {
+        RecurrentFrequency.ONCE -> stringResource(R.string.summary_once_format, formattedDate)
         RecurrentFrequency.WEEKLY -> stringResource(R.string.summary_weekly_format, formattedDate)
         RecurrentFrequency.BIWEEKLY -> stringResource(
             R.string.summary_biweekly_format, formattedDate

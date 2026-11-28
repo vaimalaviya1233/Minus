@@ -1,9 +1,9 @@
 package com.serranoie.app.minus.presentation.ui.e2e.home
 
+import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +38,7 @@ import com.serranoie.app.minus.presentation.ui.editor.Editor
 import com.serranoie.app.minus.presentation.ui.editor.category.CategoryToolbar
 import com.serranoie.app.minus.presentation.ui.editor.category.FocusController
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_APPLY_BUTTON_TAG
+import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_NEXT_BUTTON_TAG
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_BUDGET_INPUT_TAG
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BUDGET_PERIOD_SHEET_TAG
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BudgetPeriodSheet
@@ -50,7 +51,7 @@ import com.serranoie.app.minus.presentation.ui.home.MainScreenUiState
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.component.BottomSheetScrollState
 import com.serranoie.app.minus.presentation.ui.theme.component.LocalBottomSheetScrollState
-import com.serranoie.app.minus.presentation.ui.theme.component.budget.BudgetPill
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.pill.BudgetPill
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditStage
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditorState
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.Numpad
@@ -168,6 +169,7 @@ class MainScreenE2ETest {
         composeTestRule.setContent {
             MinusTheme {
                 Editor(
+                    onSetCategoryLimit = null,
                     uiState = budgetUiState,
                     animState = animState,
                     modifier = Modifier.fillMaxSize(),
@@ -194,6 +196,7 @@ class MainScreenE2ETest {
                     onSaveBudget = { capturedIntents += "SaveBudget" },
                     directCategoryPopupEnabled = false,
                     categoryGridModeEnabled = false,
+                    onFinishBudgetEarly = {},
                 )
             }
         }
@@ -321,7 +324,7 @@ class MainScreenE2ETest {
     }
 
     private fun numpadApplyButton(): SemanticsNodeInteraction =
-        composeTestRule.onAllNodesWithContentDescription("Editor action").onLast()
+        composeTestRule.onAllNodesWithContentDescription(composeTestRule.activity.getString(R.string.numpad_action)).onLast()
 
     private fun formatExpected(
         value: BigDecimal,
@@ -402,7 +405,7 @@ class MainScreenE2ETest {
             capturedIntents = intents,
         )
 
-        composeTestRule.onAllNodesWithContentDescription("Editor action").assertCountEquals(2)
+        composeTestRule.onAllNodesWithContentDescription(composeTestRule.activity.getString(R.string.numpad_action)).assertCountEquals(2)
     }
 
     @Test
@@ -603,8 +606,10 @@ class MainScreenE2ETest {
         composeTestRule.mainClock.advanceTimeBy(400)
 
         composeTestRule.onNodeWithTag(BUDGET_PERIOD_BUDGET_INPUT_TAG).assertIsDisplayed()
-        composeTestRule.onNodeWithTag(BUDGET_PERIOD_APPLY_BUTTON_TAG).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(BUDGET_PERIOD_NEXT_BUTTON_TAG).assertIsDisplayed()
 
+        composeTestRule.onNodeWithTag(BUDGET_PERIOD_NEXT_BUTTON_TAG).performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(BUDGET_PERIOD_APPLY_BUTTON_TAG).performClick()
         composeTestRule.waitForIdle()
 
@@ -672,7 +677,7 @@ class MainScreenE2ETest {
         composeTestRule.waitForIdle()
         composeTestRule.mainClock.advanceTimeBy(300)
 
-        composeTestRule.onNodeWithContentDescription("Analytics").performClick()
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.analytics_title)).performClick()
         composeTestRule.waitForIdle()
 
         Truth.assertThat(intents).contains("OpenAnalytics")
@@ -690,7 +695,7 @@ class MainScreenE2ETest {
         composeTestRule.waitForIdle()
         composeTestRule.mainClock.advanceTimeBy(300)
 
-        composeTestRule.onNodeWithContentDescription("Settings").performClick()
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.settings_title)).performClick()
         composeTestRule.waitForIdle()
 
         Truth.assertThat(intents).contains("OpenSettings")

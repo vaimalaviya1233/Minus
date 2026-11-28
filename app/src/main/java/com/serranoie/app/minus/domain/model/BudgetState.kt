@@ -15,11 +15,10 @@ data class BudgetState(
     val totalSpentThisWeek: BigDecimal = BigDecimal.ZERO,
     val totalSpentThisBiweek: BigDecimal = BigDecimal.ZERO,
     val totalSpentThisMonth: BigDecimal = BigDecimal.ZERO,
-    val dailyAllocation: BigDecimal = BigDecimal.ZERO,
-    val weeklyAllocation: BigDecimal = BigDecimal.ZERO,
-    val biweeklyAllocation: BigDecimal = BigDecimal.ZERO,
-    val monthlyAllocation: BigDecimal = BigDecimal.ZERO,
-    val isTodayOverDailyAllocation: Boolean = false,
+    val periodTotalDays: Int = 0,
+    val reservedCharges: List<Transaction> = emptyList(),
+    val splitBudget: BigDecimal = BigDecimal.ZERO,
+    val pendingLeftover: BigDecimal = BigDecimal.ZERO,
 ) {
     companion object {
         val EMPTY = BudgetState(
@@ -32,12 +31,5 @@ data class BudgetState(
             totalBudget = BigDecimal.ZERO,
             totalSpentInPeriod = BigDecimal.ZERO,
         )
-    }
-
-    fun allocationFor(period: BudgetPeriod): BigDecimal = when (period) {
-        BudgetPeriod.DAILY -> dailyAllocation
-        BudgetPeriod.WEEKLY -> weeklyAllocation
-        BudgetPeriod.BIWEEKLY -> biweeklyAllocation
-        BudgetPeriod.MONTHLY -> monthlyAllocation
     }
 }

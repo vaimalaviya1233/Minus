@@ -5,14 +5,14 @@ package com.serranoie.app.minus.presentation.ui.editor.sheets
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,16 +28,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.FiberSmartRecord
-import androidx.compose.material.icons.rounded.Repartition
+import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -48,17 +47,24 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,7 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -76,18 +82,23 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.TextUnitType
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.serranoie.app.minus.R
+import com.serranoie.app.minus.navigation.predictiveDismiss
+import com.serranoie.app.minus.navigation.rememberPredictiveDismiss
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetSplitMode
@@ -96,28 +107,33 @@ import com.serranoie.app.minus.domain.model.RemainingBudgetStrategy
 import com.serranoie.app.minus.domain.model.SupportedCurrency
 import com.serranoie.app.minus.domain.model.SupportedCurrencyData
 import com.serranoie.app.minus.presentation.ui.editor.sheets.split.CalculatedSplitCard
-import com.serranoie.app.minus.presentation.ui.editor.sheets.split.SplitModePickerDialog
+import com.serranoie.app.minus.presentation.ui.editor.sheets.split.allocationFor
 import com.serranoie.app.minus.presentation.ui.editor.sheets.split.availablePeriodsFor
 import com.serranoie.app.minus.presentation.ui.onboarding.FinishDateSelector
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.bodyMediumCondensed
 import com.serranoie.app.minus.presentation.ui.theme.bodySmallCondensed
 import com.serranoie.app.minus.presentation.ui.theme.colorButton
-import com.serranoie.app.minus.presentation.ui.theme.component.budget.BudgetDisplay
+import com.serranoie.app.minus.presentation.ui.theme.displaySmallCondensed
+import com.serranoie.app.minus.presentation.ui.theme.component.ButtonRow
+import com.serranoie.app.minus.presentation.ui.theme.component.PaddedListItemPosition
 import com.serranoie.app.minus.presentation.ui.theme.component.budget.SpendBudgetCard
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.TotalBudgetCard
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.formula.BudgetFormulaRequest
 import com.serranoie.app.minus.presentation.ui.theme.component.date.DaysLeftCard
 import com.serranoie.app.minus.presentation.ui.theme.labelMediumCondensed
 import com.serranoie.app.minus.presentation.ui.theme.labelSmallCondensed
 import com.serranoie.app.minus.presentation.ui.theme.titleMediumCondensed
 import com.serranoie.app.minus.presentation.util.Utils.confirmFeedback
+import com.serranoie.app.minus.presentation.util.Utils.weakHapticFeedback
 import com.serranoie.app.minus.presentation.util.font.format.CurrencyAmountInputVisualTransformation
+import com.serranoie.app.minus.presentation.util.font.format.localizedFormatter
 import com.serranoie.app.minus.presentation.util.font.format.symbolOnlyCurrencyFormat
 import logcat.logcat
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
@@ -129,13 +145,15 @@ const val BUDGET_PERIOD_APPLY_BUTTON_TAG = "BudgetPeriodSheet.ApplyButton"
 const val BUDGET_PERIOD_BUDGET_INPUT_TAG = "BudgetPeriodSheet.BudgetInput"
 const val BUDGET_PERIOD_PREVIOUS_VALUES_TAG = "BudgetPeriodSheet.PreviousValues"
 const val BUDGET_PERIOD_DATE_ROW_TAG = "BudgetPeriodSheet.DateRow"
-const val BUDGET_PERIOD_STRATEGY_ROW_TAG = "BudgetPeriodSheet.StrategyRow"
 const val BUDGET_PERIOD_CURRENCY_ROW_TAG = "BudgetPeriodSheet.CurrencyRow"
+const val BUDGET_PERIOD_NEXT_BUTTON_TAG = "BudgetPeriodSheet.NextButton"
 const val BUDGET_PERIOD_SPLIT_TOGGLE_ROW_TAG = "BudgetPeriodSheet.SplitToggleRow"
-const val BUDGET_PERIOD_SPLIT_MODE_ROW_TAG = "BudgetPeriodSheet.SplitModeRow"
+const val BUDGET_PERIOD_ROLLOVER_PREVIEW_BANNER_TAG = "BudgetPeriodSheet.RolloverPreviewBanner"
 
 fun budgetPeriodCardTag(period: BudgetPeriod) = "BudgetPeriodSheet.Period.${period.name}"
 fun budgetPeriodToggleTag(period: BudgetPeriod) = "BudgetPeriodSheet.SplitToggle.${period.name}"
+fun budgetStrategyOptionTag(strategy: RemainingBudgetStrategy) = "BudgetPeriodSheet.Strategy.${strategy.name}"
+fun budgetSplitModeOptionTag(mode: BudgetSplitMode) = "BudgetPeriodSheet.SplitMode.${mode.name}"
 
 @Composable
 fun BudgetPeriodSheet(
@@ -149,6 +167,7 @@ fun BudgetPeriodSheet(
     onFinishEarly: (() -> Unit)? = null,
     startInEditMode: Boolean = false,
     pendingExpensesCount: Int = 0,
+    onShowFormula: ((BudgetFormulaRequest) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val currencyFormat = remember(currencyCode) {
@@ -174,9 +193,6 @@ fun BudgetPeriodSheet(
     val endDateAsDate = remember(endDate) { endDate?.toDate() }
     val totalSpent = budgetState?.totalSpentInPeriod ?: BigDecimal.ZERO
 
-    // For dynamic split: how many days of the period are still ahead of us.
-    // Clamped to [0, totalDays] so we never divide by a negative or get values
-    // outside the period's window.
     val today = remember { LocalDate.now() }
     val daysRemaining =
         remember(startDate, endDate, today) {
@@ -202,6 +218,9 @@ fun BudgetPeriodSheet(
         }
     }
 
+    val stepSlideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+    val stepFadeSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+
     AnimatedContent(
         modifier = Modifier.testTag(BUDGET_PERIOD_SHEET_TAG),
         targetState = isEditMode,
@@ -210,25 +229,25 @@ fun BudgetPeriodSheet(
                 (
                     slideInHorizontally(
                         initialOffsetX = { it / 3 },
-                        animationSpec = tween(300),
-                    ) + fadeIn(tween(250, delayMillis = 50))
+                        animationSpec = stepSlideSpec,
+                    ) + fadeIn(stepFadeSpec)
                 ).togetherWith(
                     slideOutHorizontally(
                         targetOffsetX = { -it / 3 },
-                        animationSpec = tween(300),
-                    ) + fadeOut(tween(200)),
+                        animationSpec = stepSlideSpec,
+                    ) + fadeOut(stepFadeSpec),
                 )
             } else {
                 (
                     slideInHorizontally(
                         initialOffsetX = { -it / 3 },
-                        animationSpec = tween(300),
-                    ) + fadeIn(tween(250, delayMillis = 50))
+                        animationSpec = stepSlideSpec,
+                    ) + fadeIn(stepFadeSpec)
                 ).togetherWith(
                     slideOutHorizontally(
                         targetOffsetX = { it / 3 },
-                        animationSpec = tween(300),
-                    ) + fadeOut(tween(200)),
+                        animationSpec = stepSlideSpec,
+                    ) + fadeOut(stepFadeSpec),
                 )
             }
         },
@@ -258,6 +277,7 @@ fun BudgetPeriodSheet(
                 startDateAsDate = startDateAsDate,
                 endDateAsDate = endDateAsDate,
                 available = available,
+                onShowFormula = onShowFormula,
                 onPeriodSelected = { p ->
                     logcat { "User selected period chip: $p (previous=$periodCache)" }
                     periodCache = p
@@ -293,6 +313,7 @@ fun BudgetPeriodSheet(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onFinishEarly?.invoke()
                     },
+                    shapes = ButtonDefaults.shapes(),
                 ) {
                     Text(
                         stringResource(R.string.finalize_action),
@@ -302,7 +323,10 @@ fun BudgetPeriodSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showFinishConfirm = false }) {
+                TextButton(
+                    onClick = { showFinishConfirm = false },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
                     Text(
                         stringResource(R.string.cancel),
                         style = MaterialTheme.typography.labelMediumEmphasized,
@@ -331,6 +355,7 @@ private fun ViewBudgetContent(
     onEditClick: () -> Unit,
     onFinishEarlyClick: () -> Unit,
     showFinishEarly: Boolean,
+    onShowFormula: ((BudgetFormulaRequest) -> Unit)?,
 ) {
     val view = LocalView.current
     Column(
@@ -352,21 +377,14 @@ private fun ViewBudgetContent(
             Text(
                 text = stringResource(R.string.total_budget),
                 style = MaterialTheme.typography.titleLargeEmphasized,
-                fontWeight = FontWeight.W500,
             )
-            IconButton(
+            TooltipIconButton(
+                title = stringResource(R.string.edit_budget),
+                icon = Icons.Default.Edit,
                 onClick = onEditClick,
-                modifier =
-                    Modifier
-                        .size(40.dp)
-                        .testTag(BUDGET_PERIOD_EDIT_BUTTON_TAG),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = stringResource(R.string.edit_budget),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag(BUDGET_PERIOD_EDIT_BUTTON_TAG),
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -401,7 +419,7 @@ private fun ViewBudgetContent(
                         .fillMaxHeight(),
                 contentAlignment = Alignment.Center,
             ) {
-                BudgetDisplay(
+                TotalBudgetCard(
                     budget = totalBudget,
                     budgetState = budgetState,
                     budgetSettings = budgetSettings,
@@ -437,7 +455,7 @@ private fun ViewBudgetContent(
                         CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.medium,
                 ) {
                     Box(
                         modifier = Modifier.fillMaxWidth(),
@@ -447,7 +465,7 @@ private fun ViewBudgetContent(
                             text = stringResource(R.string.no_ending_date),
                             style = MaterialTheme.typography.bodySmallEmphasized,
                             textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),
                         )
                     }
@@ -460,7 +478,6 @@ private fun ViewBudgetContent(
         Text(
             text = stringResource(R.string.budget_split_logic),
             style = MaterialTheme.typography.titleMediumCondensed,
-            fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(bottom = 12.dp),
         )
 
@@ -468,11 +485,12 @@ private fun ViewBudgetContent(
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .selectableGroup()
                     .testTag(BUDGET_PERIOD_SPLIT_TOGGLE_ROW_TAG),
                 horizontalArrangement = Arrangement.spacedBy(
                     ButtonGroupDefaults.ConnectedSpaceBetween
                 ),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 available.forEachIndexed { index, p ->
                     val isSelected = p == periodCache
@@ -489,12 +507,13 @@ private fun ViewBudgetContent(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .semantics { role = Role.RadioButton }
+                            .semantics {
+                                role = Role.RadioButton
+                                selected = isSelected
+                            }
                             .testTag(budgetPeriodToggleTag(p)),
                         colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-                                alpha = 0.5f
-                            ),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -502,9 +521,13 @@ private fun ViewBudgetContent(
                     ) {
                         Text(
                             text = periodLabel(p),
-                            style = MaterialTheme.typography.labelMediumCondensed,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            style = if (isSelected) {
+                                MaterialTheme.typography.labelMediumEmphasized
+                            } else {
+                                MaterialTheme.typography.labelMediumCondensed
+                            },
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -512,10 +535,23 @@ private fun ViewBudgetContent(
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            val splitMode = budgetSettings?.splitMode ?: BudgetSplitMode.DYNAMIC
+            val formulaTip = stringResource(R.string.budget_formula_tip_hold_pill)
+            val openFormula = if (onShowFormula != null && budgetState != null) {
+                val request = BudgetFormulaRequest(
+                    budgetState, budgetSettings, periodCache, splitMode, currencyCode, tip = formulaTip,
+                )
+                fun() {
+                    view.weakHapticFeedback()
+                    onShowFormula(request)
+                }
+            } else {
+                null
+            }
             CalculatedSplitCard(
                 periodCache = periodCache,
-                allocation = budgetState?.allocationFor(periodCache) ?: BigDecimal.ZERO,
-                splitMode = budgetSettings?.splitMode ?: BudgetSplitMode.STATIC,
+                allocation = budgetState?.allocationFor(periodCache, splitMode) ?: BigDecimal.ZERO,
+                splitMode = splitMode,
                 currencyFormat = currencyFormat,
                 totalBudget = budgetState?.totalBudget ?: BigDecimal.ZERO,
                 remaining = (budgetState?.totalBudget ?: BigDecimal.ZERO)
@@ -523,6 +559,7 @@ private fun ViewBudgetContent(
                 totalDays = totalDays,
                 daysRemaining = budgetState?.daysRemaining ?: 0,
                 modifier = Modifier.fillMaxWidth(),
+                onClick = openFormula,
             )
         }
 
@@ -532,9 +569,22 @@ private fun ViewBudgetContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        val remaining = totalBudget.subtract(totalSpent)
+        if (showFinishEarly && remaining > BigDecimal.ZERO && daysRemaining <= 3) {
+            RolloverPreviewBanner(
+                remainingAmount = remaining,
+                strategy = budgetSettings?.remainingBudgetStrategy ?: RemainingBudgetStrategy.ASK_ALWAYS,
+                currencyFormat = currencyFormat,
+                modifier = Modifier
+                    .padding(bottom = 12.dp)
+                    .testTag(BUDGET_PERIOD_ROLLOVER_PREVIEW_BANNER_TAG),
+            )
+        }
+
         if (showFinishEarly) {
             OutlinedButton(
                 onClick = onFinishEarlyClick,
+                shapes = ButtonDefaults.shapes(),
                 modifier =
                     Modifier
                         .fillMaxWidth()
@@ -543,15 +593,64 @@ private fun ViewBudgetContent(
                     ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25F)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Text(
                     text = stringResource(R.string.finalize_period),
                     style = MaterialTheme.typography.labelMediumEmphasized,
                     textAlign = TextAlign.Center,
-                    lineHeight = TextUnit(0.925f, TextUnitType.Em),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun RolloverPreviewBanner(
+    remainingAmount: BigDecimal,
+    strategy: RemainingBudgetStrategy,
+    currencyFormat: NumberFormat,
+    modifier: Modifier = Modifier,
+) {
+    val message = when (strategy) {
+        RemainingBudgetStrategy.SPLIT_EQUALLY -> stringResource(
+            R.string.rollover_preview_split_equally,
+            currencyFormat.format(remainingAmount),
+        )
+
+        RemainingBudgetStrategy.ADD_TO_FIRST_DAY -> stringResource(
+            R.string.rollover_preview_add_to_first_day,
+            currencyFormat.format(remainingAmount),
+        )
+
+        RemainingBudgetStrategy.ASK_ALWAYS -> stringResource(
+            R.string.rollover_preview_ask_always,
+            currencyFormat.format(remainingAmount),
+        )
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmallCondensed,
+            )
         }
     }
 }
@@ -570,8 +669,10 @@ fun EditBudgetContent(
     val resources = LocalResources.current
     val dateFormatter =
         remember {
-            DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())
+            localizedFormatter("d MMM", Locale.getDefault())
         }
+
+    val budgetFieldLabel = stringResource(R.string.total_budget)
 
     val pendingNotificationText =
         resources.getQuantityString(
@@ -586,7 +687,7 @@ fun EditBudgetContent(
     val currentCurrency = budgetSettings?.currencyCode ?: "USD"
     val currentStrategy =
         budgetSettings?.remainingBudgetStrategy ?: RemainingBudgetStrategy.ASK_ALWAYS
-    val currentSplitMode = budgetSettings?.splitMode ?: BudgetSplitMode.STATIC
+    val currentSplitMode = budgetSettings?.splitMode ?: BudgetSplitMode.DYNAMIC
 
     val previousPeriodDays =
         remember(currentStart, currentEnd) {
@@ -622,8 +723,7 @@ fun EditBudgetContent(
 
     var showDateSelector by remember { mutableStateOf(false) }
     var showCurrencyPicker by remember { mutableStateOf(false) }
-    var showStrategyPicker by remember { mutableStateOf(false) }
-    var showSplitModePicker by remember { mutableStateOf(false) }
+    var showBehaviour by remember { mutableStateOf(false) }
     var showPreviousValues by remember { mutableStateOf(false) }
 
     val parsedBudget = budgetText.toBigDecimalOrNull()?.movePointLeft(currencyFractionDigits)
@@ -652,387 +752,411 @@ fun EditBudgetContent(
             }
         }
 
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .navigationBarsPadding(),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLargeEmphasized,
-            fontWeight = FontWeight.W500,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 16.dp),
-            textAlign = TextAlign.Center,
-        )
+    val view = LocalView.current
 
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            BasicTextField(
-                value = budgetText,
-                onValueChange = { newValue ->
-                    val filtered = newValue.filter { it.isDigit() }
-                    budgetText = filtered
-                },
-                visualTransformation = CurrencyAmountInputVisualTransformation(
-                    fractionDigits = currencyFractionDigits,
-                ),
-                textStyle = MaterialTheme.typography.titleMediumCondensed.copy(
-                    fontSize = 48.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                ),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                decorationBox = { innerTextField ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box {
-                            if (budgetText.isEmpty()) {
-                                Text(
-                                    text = currencySymbol + "",
-                                    style =
-                                        MaterialTheme.typography.titleMediumCondensed.copy(
-                                            fontSize = 48.sp,
-                                        ),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                                )
-                            }
-                            innerTextField()
-                        }
-                    }
-                },
+    fun applySettings() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val periodDays =
+            endCache?.let { ChronoUnit.DAYS.between(startCache, it).toInt() + 1 } ?: 1
+        val period =
+            when {
+                periodDays >= 30 -> BudgetPeriod.MONTHLY
+                periodDays >= 14 -> BudgetPeriod.BIWEEKLY
+                periodDays >= 7 -> BudgetPeriod.WEEKLY
+                else -> BudgetPeriod.DAILY
+            }
+        val newSettings =
+            (budgetSettings ?: BudgetSettings.DEFAULT).copy(
+                totalBudget = parsedBudget,
+                startDate = startCache,
+                endDate = endCache,
+                daysInPeriod = periodDays,
+                currencyCode = currencyCache,
+                remainingBudgetStrategy = strategyCache,
+                splitMode = splitModeCache,
+                period = period,
+            )
+        logcat("BudgetPeriodSheet") {
+            "Apply tapped: budget=$parsedBudget, start=$startCache, end=$endCache, periodDays=$periodDays, resolvedPeriod=$period, strategy=$strategyCache, splitMode=$splitModeCache, currency=$currencyCache"
+        }
+        onApply(newSettings)
+    }
+
+    val behaviourDismiss = rememberPredictiveDismiss(enabled = showBehaviour) {
+        showBehaviour = false
+    }
+
+    val behaviourSlideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+    val behaviourFadeSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+
+    AnimatedContent(
+        modifier = Modifier.predictiveDismiss(behaviourDismiss),
+        targetState = showBehaviour,
+        transitionSpec = {
+            val direction = if (targetState) 1 else -1
+            (
+                slideInHorizontally(animationSpec = behaviourSlideSpec) { direction * it / 3 } +
+                    fadeIn(behaviourFadeSpec)
+            ).togetherWith(
+                slideOutHorizontally(animationSpec = behaviourSlideSpec) { -direction * it / 3 } +
+                    fadeOut(behaviourFadeSpec),
+            )
+        },
+        label = "editBudgetStep",
+    ) { behaviourStep ->
+        if (behaviourStep) {
+            BudgetBehaviourContent(
+                strategy = strategyCache,
+                splitMode = splitModeCache,
+                onStrategySelected = { strategyCache = it },
+                onSplitModeSelected = { splitModeCache = it },
+                applyLabel = buttonLabel,
+                onBack = { showBehaviour = false },
+                onApply = { applySettings() },
+            )
+        } else {
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .testTag(BUDGET_PERIOD_BUDGET_INPUT_TAG),
-            )
-        }
-
-        if (showPreviousValuesChip && currentBudget > BigDecimal.ZERO) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start,
+                        .padding(horizontal = 16.dp)
+                        .navigationBarsPadding(),
             ) {
-                AssistChip(
-                    onClick = { showPreviousValues = !showPreviousValues },
-                    modifier = Modifier.testTag(BUDGET_PERIOD_PREVIOUS_VALUES_TAG),
-                    label = {
-                        Text(
-                            stringResource(R.string.previous_values),
-                            style = MaterialTheme.typography.labelMediumCondensed,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    colors =
-                        AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        ),
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                    textAlign = TextAlign.Center,
                 )
-            }
 
-            if (showPreviousValues) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors =
-                        CardDefaults.cardColors(
-                            containerColor = colorButton,
-                        ),
-                    shape = RoundedCornerShape(16.dp),
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
+                    BasicTextField(
+                        value = budgetText,
+                        onValueChange = { newValue ->
+                            val filtered = newValue.filter { it.isDigit() }
+                            budgetText = filtered
+                        },
+                        visualTransformation = CurrencyAmountInputVisualTransformation(
+                            fractionDigits = currencyFractionDigits,
+                        ),
+                        textStyle = MaterialTheme.typography.displaySmallCondensed.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                        ),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { innerTextField ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box {
+                                    if (budgetText.isEmpty()) {
+                                        Text(
+                                            text = currencySymbol + "",
+                                            style =
+                                                MaterialTheme.typography.displaySmallCondensed,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        },
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                                .semantics { contentDescription = budgetFieldLabel }
+                                .testTag(BUDGET_PERIOD_BUDGET_INPUT_TAG),
+                    )
+                }
+
+                if (showPreviousValuesChip && currentBudget > BigDecimal.ZERO) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.budget),
-                                style = MaterialTheme.typography.labelSmallCondensed,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = remember(currentBudget, currentCurrency) {
-                                    symbolOnlyCurrencyFormat(currentCurrency)
-                                        .format(currentBudget)
-                                },
-                                style = MaterialTheme.typography.titleMediumCondensed,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.period),
-                                style = MaterialTheme.typography.labelSmallCondensed,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = resources.getQuantityString(R.plurals.days, previousPeriodDays, previousPeriodDays),
-                                style = MaterialTheme.typography.titleMediumCondensed,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier.weight(0.5f),
-                            contentAlignment = Alignment.CenterEnd,
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    budgetText =
-                                        if (currentBudget > BigDecimal.ZERO) {
-                                            (
-                                                currentBudget
-                                                    .multiply(BigDecimal(100))
-                                                    .toBigInteger()
-                                            ).toString()
-                                        } else {
-                                            ""
-                                        }
-                                    if (previousPeriodDays > 0) {
-                                        startCache = LocalDate.now()
-                                        endCache =
-                                            LocalDate
-                                                .now()
-                                                .plusDays(previousPeriodDays.toLong() - 1)
-                                    }
-                                    currencyCache = currentCurrency
-                                    strategyCache = currentStrategy
-                                    showPreviousValues = false
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = stringResource(R.string.apply),
+                        FilterChip(
+                            selected = showPreviousValues,
+                            onClick = { showPreviousValues = !showPreviousValues },
+                            modifier = Modifier.testTag(BUDGET_PERIOD_PREVIOUS_VALUES_TAG),
+                            label = {
+                                Text(
+                                    stringResource(R.string.previous_values),
+                                    style = MaterialTheme.typography.labelLarge,
                                 )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showPreviousValues,
+                        enter = fadeIn(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()) +
+                            expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+                        exit = fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()) +
+                            shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+                    ) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            colors =
+                                CardDefaults.cardColors(
+                                    containerColor = colorButton,
+                                ),
+                            shape = MaterialTheme.shapes.large,
+                        ) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.budget),
+                                        style = MaterialTheme.typography.labelSmallCondensed,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = remember(currentBudget, currentCurrency) {
+                                            symbolOnlyCurrencyFormat(currentCurrency)
+                                                .format(currentBudget)
+                                        },
+                                        style = MaterialTheme.typography.titleMediumCondensed,
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.period),
+                                        style = MaterialTheme.typography.labelSmallCondensed,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = resources.getQuantityString(R.plurals.days, previousPeriodDays, previousPeriodDays),
+                                        style = MaterialTheme.typography.titleMediumCondensed,
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier.weight(0.5f),
+                                    contentAlignment = Alignment.CenterEnd,
+                                ) {
+                                    TooltipIconButton(
+                                        title = stringResource(R.string.apply),
+                                        icon = Icons.Default.Check,
+                                        onClick = {
+                                            budgetText =
+                                                if (currentBudget > BigDecimal.ZERO) {
+                                                    (
+                                                        currentBudget
+                                                            .multiply(BigDecimal(100))
+                                                            .toBigInteger()
+                                                    ).toString()
+                                                } else {
+                                                    ""
+                                                }
+                                            if (previousPeriodDays > 0) {
+                                                startCache = LocalDate.now()
+                                                endCache =
+                                                    LocalDate
+                                                        .now()
+                                                        .plusDays(previousPeriodDays.toLong() - 1)
+                                            }
+                                            currencyCache = currentCurrency
+                                            strategyCache = currentStrategy
+                                            showPreviousValues = false
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-        SettingsRow(
-            modifier = Modifier.testTag(BUDGET_PERIOD_DATE_ROW_TAG),
-            icon = Icons.Rounded.DateRange,
-            label =
-                if (endCache != null) {
-                    "${startCache.format(dateFormatter)} — ${endCache?.format(dateFormatter)}"
-                } else {
-                    stringResource(R.string.budget_no_date_defined)
-                },
-            onClick = { showDateSelector = true },
-        )
+                val showPreviousPeriodChip = previousPeriodDays > 0 && endCache == null
 
-        if (previousPeriodDays > 0 && endCache == null) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                AssistChip(
-                    onClick = {
-                        startCache = LocalDate.now()
-                        endCache = LocalDate.now().plusDays(previousPeriodDays.toLong() - 1)
+                ButtonRow(
+                    modifier = Modifier.testTag(BUDGET_PERIOD_DATE_ROW_TAG),
+                    position = if (showPreviousPeriodChip) {
+                        PaddedListItemPosition.Single
+                    } else {
+                        PaddedListItemPosition.First
                     },
-                    label = {
-                        Text(
-                            stringResource(
-                                R.string.use_previous_period_days,
-                                previousPeriodDays,
-                            ),
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.Sync,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    colors =
-                        AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        SettingsRow(
-            modifier = Modifier.testTag(BUDGET_PERIOD_STRATEGY_ROW_TAG),
-            icon = Icons.Rounded.Repartition,
-            label = stringResource(R.string.remaining_budget_label),
-            trailingText =
-                when (strategyCache) {
-                    RemainingBudgetStrategy.ASK_ALWAYS -> stringResource(R.string.strategy_ask_always)
-                    RemainingBudgetStrategy.SPLIT_EQUALLY -> stringResource(R.string.strategy_split_equally)
-                    RemainingBudgetStrategy.ADD_TO_FIRST_DAY -> stringResource(R.string.strategy_add_to_first_day)
-                },
-            onClick = { showStrategyPicker = true },
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        SettingsRow(
-            modifier = Modifier.testTag(BUDGET_PERIOD_SPLIT_MODE_ROW_TAG),
-            icon = Icons.Rounded.Sync,
-            label = stringResource(R.string.split_mode_label),
-            trailingText =
-                when (splitModeCache) {
-                    BudgetSplitMode.STATIC -> stringResource(R.string.split_mode_static)
-                    BudgetSplitMode.DYNAMIC -> stringResource(R.string.split_mode_dynamic)
-                },
-            onClick = { showSplitModePicker = true },
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        val currencyDisplay = SupportedCurrency.findByCode(currencyCache)
-        SettingsRow(
-            modifier = Modifier.testTag(BUDGET_PERIOD_CURRENCY_ROW_TAG),
-            icon = Icons.Rounded.FiberSmartRecord,
-            label = stringResource(R.string.currency_label),
-            trailingText =
-                if (currencyDisplay != null) {
-                    "${currencyDisplay.symbol} ${currencyDisplay.code}"
-                } else {
-                    currencyCache
-                },
-            onClick = { showCurrencyPicker = true },
-        )
-
-        if (pendingExpensesCount > 0) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(24.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = pendingNotificationText,
-                    style = MaterialTheme.typography.bodyMediumCondensed,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-            }
-        }
-
-        if (validationMessage != null) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = validationMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Button(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val periodDays =
-                    endCache?.let { ChronoUnit.DAYS.between(startCache, it).toInt() + 1 } ?: 1
-                val period =
-                    when {
-                        periodDays >= 30 -> BudgetPeriod.MONTHLY
-                        periodDays >= 14 -> BudgetPeriod.BIWEEKLY
-                        periodDays >= 7 -> BudgetPeriod.WEEKLY
-                        else -> BudgetPeriod.DAILY
+                    icon = Icons.Outlined.CalendarToday,
+                    label = stringResource(R.string.budget_duration_label),
+                    description =
+                        if (endCache != null) {
+                            "${startCache.let(dateFormatter)} — ${endCache?.let(dateFormatter)}"
+                        } else {
+                            stringResource(R.string.budget_no_date_defined)
+                        },
+                    onClick = { showDateSelector = true },
+                ) {
+                    if (endCache != null && totalDays > 0) {
+                        AccentBadge(resources.getQuantityString(R.plurals.days, totalDays, totalDays))
                     }
-                val newSettings =
-                    (budgetSettings ?: BudgetSettings.DEFAULT).copy(
-                        totalBudget = parsedBudget,
-                        startDate = startCache,
-                        endDate = endCache,
-                        daysInPeriod = periodDays,
-                        currencyCode = currencyCache,
-                        remainingBudgetStrategy = strategyCache,
-                        splitMode = splitModeCache,
-                        period = period,
-                    )
-                logcat {
-                    "Apply tapped: budget=$parsedBudget, start=$startCache, end=$endCache, periodDays=$periodDays, resolvedPeriod=$period, strategy=$strategyCache, splitMode=$splitModeCache, currency=$currencyCache"
                 }
-                onApply(newSettings)
-            },
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .testTag(BUDGET_PERIOD_APPLY_BUTTON_TAG),
-            enabled = canApply,
-        ) {
-            Text(buttonLabel, style = MaterialTheme.typography.labelMediumEmphasized)
+
+                if (showPreviousPeriodChip) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        AssistChip(
+                            onClick = {
+                                startCache = LocalDate.now()
+                                endCache = LocalDate.now().plusDays(previousPeriodDays.toLong() - 1)
+                            },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        R.string.use_previous_period_days,
+                                        previousPeriodDays,
+                                    ),
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            colors =
+                                AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(if (showPreviousPeriodChip) 12.dp else 3.dp))
+
+                val currencyDisplay = SupportedCurrency.findByCode(currencyCache)
+                ButtonRow(
+                    modifier = Modifier.testTag(BUDGET_PERIOD_CURRENCY_ROW_TAG),
+                    position = if (showPreviousPeriodChip) {
+                        PaddedListItemPosition.Single
+                    } else {
+                        PaddedListItemPosition.Last
+                    },
+                    icon = Icons.Outlined.MonetizationOn,
+                    label = stringResource(R.string.budget_base_currency_label),
+                    description = currencyDisplay?.displayName() ?: currencyCache,
+                    onClick = { showCurrencyPicker = true },
+                ) {
+                    Text(
+                        text = currencyDisplay?.symbol?.takeIf { it != currencyCache }?.let { "$currencyCache ($it)" }
+                            ?: currencyCache,
+                        style = MaterialTheme.typography.bodyMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (pendingExpensesCount > 0) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = pendingNotificationText,
+                            style = MaterialTheme.typography.bodyMediumCondensed,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                }
+
+                if (validationMessage != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = validationMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Button(
+                    onClick = {
+                        view.weakHapticFeedback()
+                        showBehaviour = true
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = ButtonDefaults.MediumContainerHeight)
+                            .testTag(BUDGET_PERIOD_NEXT_BUTTON_TAG),
+                    enabled = canApply,
+                ) {
+                    Text(stringResource(R.string.next), style = MaterialTheme.typography.labelMediumEmphasized)
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+            }
         }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
     }
 
     AnimatedVisibility(
         visible = showDateSelector,
         enter =
-            fadeIn(animationSpec = tween(220)) +
+            fadeIn(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()) +
                 slideInHorizontally(
-                    animationSpec = tween(300),
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                     initialOffsetX = { fullWidth -> fullWidth },
                 ),
         exit =
-            fadeOut(animationSpec = tween(160)) +
+            fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()) +
                 slideOutHorizontally(
-                    animationSpec = tween(240),
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                     targetOffsetX = { fullWidth -> fullWidth },
                 ),
     ) {
@@ -1059,169 +1183,60 @@ fun EditBudgetContent(
         )
     }
 
-    if (showStrategyPicker) {
-        StrategyPickerDialog(
-            currentStrategy = strategyCache,
-            onDismiss = { showStrategyPicker = false },
-            onSelect = { strategy ->
-                strategyCache = strategy
-                showStrategyPicker = false
-            },
-        )
-    }
-
-    if (showSplitModePicker) {
-        SplitModePickerDialog(
-            currentMode = splitModeCache,
-            onDismiss = { showSplitModePicker = false },
-            onSelect = { mode ->
-                splitModeCache = mode
-                showSplitModePicker = false
-            },
-        )
-    }
 }
 
 @Composable
-private fun SettingsRow(
+private fun TooltipIconButton(
+    title: String,
     icon: ImageVector,
-    label: String,
-    trailingText: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
 ) {
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onClick)
-                .padding(vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+            TooltipAnchorPosition.Above,
+        ),
+        state = rememberTooltipState(),
+        tooltip = {
+            PlainTooltip(
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Assertive
+                    paneTitle = title
+                },
+            ) {
+                Text(title)
+            }
+        },
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp),
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-        )
-        if (trailingText != null) {
-            Text(
-                text = trailingText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        IconButton(
+            onClick = onClick,
+            shapes = IconButtonDefaults.shapes(),
+            modifier = modifier,
+        ) {
+            Icon(imageVector = icon, contentDescription = title, tint = tint)
         }
     }
 }
 
 @Composable
-private fun StrategyPickerDialog(
-    currentStrategy: RemainingBudgetStrategy,
-    onDismiss: () -> Unit,
-    onSelect: (RemainingBudgetStrategy) -> Unit,
-) {
-    val strategies = listOf(
-        RemainingBudgetStrategy.ASK_ALWAYS,
-        RemainingBudgetStrategy.SPLIT_EQUALLY,
-        RemainingBudgetStrategy.ADD_TO_FIRST_DAY,
-    )
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringResource(R.string.strategy_dialog_title),
-                style = MaterialTheme.typography.titleLargeEmphasized
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.strategy_dialog_description),
-                    style = MaterialTheme.typography.bodySmallCondensed,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                strategies.forEach { strategy ->
-                    val isSelected = strategy == currentStrategy
-                    val title = when (strategy) {
-                        RemainingBudgetStrategy.ASK_ALWAYS -> stringResource(R.string.strategy_ask_always)
-                        RemainingBudgetStrategy.SPLIT_EQUALLY -> stringResource(R.string.strategy_split_equally)
-                        RemainingBudgetStrategy.ADD_TO_FIRST_DAY -> stringResource(R.string.strategy_add_to_first_day)
-                    }
-                    val description = when (strategy) {
-                        RemainingBudgetStrategy.ASK_ALWAYS -> stringResource(R.string.strategy_ask_always_desc)
-                        RemainingBudgetStrategy.SPLIT_EQUALLY -> stringResource(R.string.strategy_split_equally_desc)
-                        RemainingBudgetStrategy.ADD_TO_FIRST_DAY -> stringResource(
-                            R.string.strategy_add_to_first_day_desc
-                        )
-                    }
-                    OutlinedCard(
-                        onClick = { onSelect(strategy) },
-                        modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                            },
-                        ),
-                        colors = CardDefaults.outlinedCardColors(
-                            containerColor = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(
-                                    alpha = 0.3f
-                                )
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                        ),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.bodyMediumEmphasized,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(
-                    stringResource(R.string.close),
-                    style = MaterialTheme.typography.labelMediumEmphasized
-                )
-            }
-        },
-    )
+private fun AccentBadge(text: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = modifier,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMediumEmphasized,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
 }
+
+
 
 @Composable
 private fun periodLabel(period: BudgetPeriod): String = stringResource(

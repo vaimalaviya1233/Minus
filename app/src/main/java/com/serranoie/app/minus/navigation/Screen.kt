@@ -14,6 +14,8 @@ sealed class Screen(val route: String) {
 
     data object Analytics : Screen("analytics")
 
+    data object Subscriptions : Screen("subscriptions")
+
     data object Settings : Screen("settings")
 
     data object BugReport : Screen("bug_report")
@@ -21,4 +23,10 @@ sealed class Screen(val route: String) {
     data object Changelog : Screen("changelog")
 
     data object Appearance : Screen("appearance")
+
+    data object FeatureLab : Screen("feature_lab")
+
+    data object CsvSyncGuide : Screen("csv_sync_guide")
+
+    data object NotificationScan : Screen("notification_scan")
 }

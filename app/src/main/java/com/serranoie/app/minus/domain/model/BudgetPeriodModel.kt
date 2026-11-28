@@ -25,6 +25,15 @@ enum class RemainingBudgetStrategy {
 enum class BudgetSplitMode {
     STATIC,
     DYNAMIC,
+    CARRY_OVER,
+    ASK_ME;
+
+    val carriesLeftover: Boolean get() = this == CARRY_OVER || this == ASK_ME
+}
+
+enum class LeftoverChoice {
+    SPREAD,
+    CARRY,
 }
 
 enum class SymbolPosition {
@@ -36,9 +45,10 @@ data class SupportedCurrency(
     val code: String,
     val symbol: String,
     val symbolPosition: SymbolPosition = SymbolPosition.START,
+    val customDisplayName: String? = null,
 ) {
     fun displayName(locale: Locale = Locale.getDefault()): String =
-        runCatching { Currency.getInstance(code).getDisplayName(locale) }
+        customDisplayName ?: runCatching { Currency.getInstance(code).getDisplayName(locale) }
             .getOrDefault(code)
 
     @Composable
@@ -52,6 +62,9 @@ data class SupportedCurrency(
         get() = SupportedCurrencyData.BY_CODE[code]?.defaultFractionDigits ?: 2
 
     val hasDecimals: Boolean get() = SupportedCurrencyData.BY_CODE[code]?.hasDecimals ?: true
+
+    val shouldShowThousandsShortcut: Boolean
+        get() = SupportedCurrencyData.BY_CODE[code]?.shouldShowThousandsShortcut ?: !hasDecimals
 
     companion object {
         val ALL = listOf(
@@ -134,7 +147,12 @@ data class SupportedCurrency(
             SupportedCurrency("HUF", "Ft", SymbolPosition.END),
             SupportedCurrency("UAH", "₴", SymbolPosition.END),
             SupportedCurrency("GEL", "₾"),
+            SupportedCurrency("AZN", "₼"),
             SupportedCurrency("QAR", "QAR"),
+            SupportedCurrency("AED", "AED"),
+            SupportedCurrency("CRC", "₡"),
+            SupportedCurrency("IRR", "﷼"),
+            SupportedCurrency("IRT", " تومان", SymbolPosition.END, customDisplayName = "Iranian Toman"),
         )
 
         fun findByCode(code: String): SupportedCurrency? =
@@ -154,7 +172,8 @@ data class BudgetSettings(
     val rollOverCarryForward: Boolean = false,
     val remainingBudgetStrategy: RemainingBudgetStrategy = RemainingBudgetStrategy.ASK_ALWAYS,
     val creditCardCutoffDay: Int? = null,
-    val splitMode: BudgetSplitMode = BudgetSplitMode.STATIC,
+    val splitMode: BudgetSplitMode = BudgetSplitMode.DYNAMIC,
+    val rollOverAppliedDate: LocalDate? = null,
 ) {
     fun getDaysForPeriod(): Int {
         return when (period) {
@@ -191,7 +210,7 @@ data class BudgetSettings(
             rollOverCarryForward = false,
             remainingBudgetStrategy = RemainingBudgetStrategy.ASK_ALWAYS,
             creditCardCutoffDay = null,
-            splitMode = BudgetSplitMode.STATIC,
+            splitMode = BudgetSplitMode.DYNAMIC,
         )
     }
 }
@@ -202,9 +221,25 @@ data class SupportedCurrencyData(
     val symbolPosition: SymbolPosition = SymbolPosition.START,
     val defaultFractionDigits: Int,
 ) {
-    val hasDecimals: Boolean get() = defaultFractionDigits > 0
+    val hasDecimals: Boolean get() = defaultFractionDigits > 0 && code !in NO_PRACTICAL_DECIMALS
+
+    val shouldShowThousandsShortcut: Boolean
+        get() = !hasDecimals || code in THOUSANDS_SHORTCUT_CURRENCIES
 
     companion object {
+        private val NO_PRACTICAL_DECIMALS = setOf("IDR")
+
+        private val THOUSANDS_SHORTCUT_CURRENCIES = setOf(
+            "INR", // Indian Rupee
+            "ARS", // Argentine Peso
+            "IDR", // Indonesian Rupiah
+            "COP", // Colombian Peso
+            "PKR", // Pakistani Rupee
+            "VND", // Vietnamese Dong
+            "IRR", // Iranian Rial
+            "IRT", // Iranian Toman
+        )
+
         private val SUPPORTED_CODES: List<Pair<String, SymbolPosition>> = listOf(
             "USD" to SymbolPosition.START,
             "MXN" to SymbolPosition.START,
@@ -282,12 +317,21 @@ data class SupportedCurrencyData(
             "ZWL" to SymbolPosition.START,
             "HUF" to SymbolPosition.END,
             "UAH" to SymbolPosition.END,
-            "QAR" to SymbolPosition.START
+            "AZN" to SymbolPosition.START,
+            "QAR" to SymbolPosition.START,
+            "AED" to SymbolPosition.START,
+            "CRC" to SymbolPosition.START,
+            "IRR" to SymbolPosition.START,
+            "IRT" to SymbolPosition.END,
         )
 
         private fun fractionDigits(code: String): Int =
-            runCatching { Currency.getInstance(code).defaultFractionDigits }
-                .getOrElse { 2 }
+            if (code == "IRT") {
+                0
+            } else {
+                runCatching { Currency.getInstance(code).defaultFractionDigits }
+                    .getOrElse { 2 }
+            }
 
         val BY_CODE: Map<String, SupportedCurrencyData> =
             SUPPORTED_CODES.associate { (code, position) ->

@@ -44,6 +44,8 @@ class MainScreenViewModel @Inject constructor(
             showCreditQuickToggleFeature = settings.isCreditQuickToggleEnabled,
             directCategoryPopupEnabled = settings.categoryPickerDirectPopupEnabled,
             categoryGridModeEnabled = settings.categoryGridModeEnabled,
+            extraNoteEnabled = settings.extraNoteEnabled,
+            newCategoryTagEnabled = settings.newCategoryTagEnabled,
             tutorialStage = settings.firstLaunchTutorialStage,
             selectedViewPeriod = settings.budgetSplitViewPeriod ?: local.selectedViewPeriod,
             pendingDeleteTransaction = local.pendingDeleteTransaction,
@@ -55,6 +57,11 @@ class MainScreenViewModel @Inject constructor(
             showBudgetPeriodSheet = local.showBudgetPeriodSheet,
             forceBudgetPeriodSheetSetup = local.forceBudgetPeriodSheetSetup,
             walletSheetOpened = local.walletSheetOpened,
+            showReceiptScanHint = local.receiptScanHintRequested &&
+                !settings.receiptScanHintShown &&
+                settings.onboardingCompleted &&
+                settings.tutorialBoxCompleted &&
+                settings.firstLaunchTutorialStage == FirstLaunchTutorialStage.COMPLETED,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -76,6 +83,14 @@ class MainScreenViewModel @Inject constructor(
             is MainScreenUiIntent.SetSelectedPeriod -> setSelectedPeriod(intent.period)
             is MainScreenUiIntent.MarkWalletSheetOpened -> markWalletSheetOpened()
             is MainScreenUiIntent.SetTutorialBoxCompleted -> setTutorialBoxCompleted(intent.completed)
+            is MainScreenUiIntent.SetHistoryTutorialCompleted ->
+                setHistoryTutorialCompleted(intent.completed)
+
+            is MainScreenUiIntent.ExpenseApplied ->
+                if (currentTutorialStage == FirstLaunchTutorialStage.COMPLETED) {
+                    _localState.update { it.copy(receiptScanHintRequested = true) }
+                }
+            is MainScreenUiIntent.ReceiptScanHintShown -> markReceiptScanHintShown()
 
             is MainScreenUiIntent.ProcessBudgetTransactionIntent -> { /* caller */ }
             is MainScreenUiIntent.ProcessBudgetEditorIntent -> { /* caller */ }
@@ -207,6 +222,19 @@ class MainScreenViewModel @Inject constructor(
         }
     }
 
+    private fun setHistoryTutorialCompleted(completed: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setHistoryTutorialCompleted(completed)
+        }
+    }
+
+    private fun markReceiptScanHintShown() {
+        _localState.update { it.copy(receiptScanHintRequested = false) }
+        viewModelScope.launch {
+            settingsRepository.setReceiptScanHintShown(true)
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         autoDismissJob?.cancel()
@@ -224,4 +252,5 @@ private data class MainScreenLocalState(
     val showBudgetPeriodSheet: Boolean = false,
     val forceBudgetPeriodSheetSetup: Boolean = false,
     val walletSheetOpened: Boolean = false,
+    val receiptScanHintRequested: Boolean = false,
 )

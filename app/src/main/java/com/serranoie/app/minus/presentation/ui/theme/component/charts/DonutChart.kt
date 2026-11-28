@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Fill
@@ -101,30 +102,46 @@ fun DonutChart(
     Canvas(
         modifier =
             modifier
-                .pointerInput(items, finalAngles) {
+                .pointerInput(items, finalAngles, selectedIndex) {
                     detectTapGestures { offset ->
                         val centerX = size.width / 2f
                         val centerY = size.height / 2f
-                        val dx = offset.x - centerX
-                        val dy = offset.y - centerY
-                        val distance = sqrt(dx * dx + dy * dy)
-
                         val radius = min(size.width, size.height) / 2f
                         val innerRadius = radius * 0.45f
+                        val offsetDistPx = 12.dp.toPx()
 
-                        if (distance in innerRadius..radius) {
-                            var angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-                            if (angle < -90) angle += 360
+                        var currentStartAngle = -90f
+                        var clickedIndex = -1
 
-                            var currentAngle = -90f
-                            finalAngles.forEachIndexed { index, sweepAngle ->
-                                if (angle >= currentAngle && angle <= (currentAngle + sweepAngle)) {
-                                    onItemClick(index)
-                                    return@detectTapGestures
+                        items.forEachIndexed { index, _ ->
+                            val sweepAngle = finalAngles[index]
+                            val midAngle = currentStartAngle + (sweepAngle / 2f)
+
+                            val offsetDist = animatedOffsets[index].value * offsetDistPx
+
+                            val arcCenterX =
+                                centerX + cos(Math.toRadians(midAngle.toDouble())).toFloat() * offsetDist
+                            val arcCenterY =
+                                centerY + sin(Math.toRadians(midAngle.toDouble())).toFloat() * offsetDist
+
+                            val dx = offset.x - arcCenterX
+                            val dy = offset.y - arcCenterY
+                            val distance = sqrt(dx * dx + dy * dy)
+
+                            if (distance in innerRadius..radius) {
+                                var angle =
+                                    Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                                if (angle < -90f) angle += 360f
+
+                                if (angle >= currentStartAngle && angle <= (currentStartAngle + sweepAngle)) {
+                                    clickedIndex = index
                                 }
-                                currentAngle += sweepAngle
                             }
+
+                            currentStartAngle += sweepAngle
                         }
+
+                        onItemClick(clickedIndex)
                     }
                 },
     ) {
@@ -154,7 +171,7 @@ fun DonutChart(
                 Path().apply {
                     arcTo(
                         rect =
-                            androidx.compose.ui.geometry.Rect(
+                            Rect(
                                 arcCenterX - outerRadius,
                                 arcCenterY - outerRadius,
                                 arcCenterX + outerRadius,
@@ -166,7 +183,7 @@ fun DonutChart(
                     )
                     arcTo(
                         rect =
-                            androidx.compose.ui.geometry.Rect(
+                            Rect(
                                 arcCenterX - innerRadius,
                                 arcCenterY - innerRadius,
                                 arcCenterX + innerRadius,
@@ -195,10 +212,13 @@ fun DonutChart(
                         .toInt()
 
                 val labelRadius = (outerRadius + innerRadius) / 2f
-                val labelX = arcCenterX + cos(Math.toRadians(midAngle.toDouble())).toFloat() * labelRadius
-                val labelY = arcCenterY + sin(Math.toRadians(midAngle.toDouble())).toFloat() * labelRadius
+                val labelX =
+                    arcCenterX + cos(Math.toRadians(midAngle.toDouble())).toFloat() * labelRadius
+                val labelY =
+                    arcCenterY + sin(Math.toRadians(midAngle.toDouble())).toFloat() * labelRadius
 
-                textPaint.color = (if (items[index].isSpecial) surfaceColor else onSurfaceColor).toArgb()
+                textPaint.color =
+                    (if (items[index].isSpecial) surfaceColor else onSurfaceColor).toArgb()
                 textPaint.alpha = (255 * ((offsetProgress - 0.5f) * 2f)).toInt().coerceIn(0, 255)
 
                 drawContext.canvas.nativeCanvas.drawText(

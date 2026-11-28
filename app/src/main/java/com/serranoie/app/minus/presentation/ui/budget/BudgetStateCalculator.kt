@@ -1,22 +1,23 @@
 package com.serranoie.app.minus.presentation.ui.budget
 
-import com.serranoie.app.minus.domain.calculator.RecurringExpenseCalculator
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetSplitMode
 import com.serranoie.app.minus.domain.model.BudgetState
+import com.serranoie.app.minus.domain.model.LeftoverChoice
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
+import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.Transaction
-import com.serranoie.app.minus.presentation.ui.editor.sheets.split.computeDynamicAllocations
-import com.serranoie.app.minus.presentation.ui.editor.sheets.split.splitBudget
+import com.serranoie.app.minus.presentation.ui.editor.sheets.split.earnedAllowance
+import com.serranoie.app.minus.presentation.ui.history.splitRecurringAndOneTime
 import java.math.BigDecimal
+import java.math.MathContext
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 
-class BudgetStateCalculator @Inject constructor(
-    private val recurringExpenseCalculator: RecurringExpenseCalculator,
-) {
+class BudgetStateCalculator @Inject constructor() {
 
     fun filterPeriodTransactions(
         transactions: List<Transaction>,
@@ -44,30 +45,78 @@ class BudgetStateCalculator @Inject constructor(
         settings: BudgetSettings,
         transactions: List<Transaction>,
         currentDate: LocalDate,
+        paidOccurrences: Set<PaidRecurrentOccurrence> = emptySet(),
+        allTransactions: List<Transaction> = transactions,
+        reserveUpcomingCharges: Boolean = false,
+        leftoverChoices: Map<LocalDate, LeftoverChoice> = emptyMap(),
     ): BudgetState {
         val periodEnd = settings.getPeriodEndDate()
         val daysRemaining = ChronoUnit.DAYS.between(currentDate, periodEnd).toInt() + 1
         val originalTotalDays = ChronoUnit.DAYS.between(settings.startDate, periodEnd).toInt() + 1
 
-        val activeTransactions = transactions.filter { !it.isDeleted }
-        val totalExpensesInPeriod = activeTransactions.filter { it.amount > BigDecimal.ZERO }.sumOf { it.amount }
-        val totalIncomeInPeriod = activeTransactions.filter { it.amount < BigDecimal.ZERO }.sumOf { it.amount }.abs()
+        val activeTransactions = transactions.filter { !it.isDeleted && !it.isRecurrent }
+        val (plannedAll, repeatingAll) = allTransactions.partition { it.recurrentFrequency == RecurrentFrequency.ONCE }
+        val (plannedFiltered, repeatingFiltered) =
+            transactions.partition { it.recurrentFrequency == RecurrentFrequency.ONCE }
+        val unpaidRecurringCharges = splitRecurringAndOneTime(
+            allTransactions = repeatingAll,
+            filteredTransactions = repeatingFiltered,
+            periodStart = settings.startDate,
+            periodEnd = periodEnd,
+            today = if (reserveUpcomingCharges) periodEnd else currentDate,
+            paidOccurrences = paidOccurrences,
+        ).first + splitRecurringAndOneTime(
+            allTransactions = plannedAll,
+            filteredTransactions = plannedFiltered,
+            periodStart = settings.startDate,
+            periodEnd = periodEnd,
+            today = periodEnd,
+            paidOccurrences = paidOccurrences,
+        ).first
+        val totalExpensesInPeriod = activeTransactions
+            .filter { it.amount > BigDecimal.ZERO && !it.isAdjustment }
+            .sumOf { it.amount }
+            .add(unpaidRecurringCharges.sumOf { it.amount })
+        val totalIncomeInPeriod = activeTransactions
+            .filter { it.amount < BigDecimal.ZERO }
+            .sumOf { it.amount }
+            .abs()
+        val totalDecreasesInPeriod = activeTransactions
+            .filter { it.amount > BigDecimal.ZERO && it.isAdjustment }
+            .sumOf { it.amount }
 
-        val carryForFirstDay = if (
-            settings.rollOverCarryForward && currentDate.isEqual(settings.startDate)
-        ) {
+        val carry = if (settings.rollOverCarryForward) {
             settings.rollOverLimit ?: BigDecimal.ZERO
         } else {
             BigDecimal.ZERO
         }
-
-        val rolloverAmount = if (settings.rollOverCarryForward) {
-            settings.rollOverLimit ?: BigDecimal.ZERO
+        val carryForFirstDay =
+            if (currentDate.isEqual(settings.rollOverAppliedDate ?: settings.startDate)) carry else BigDecimal.ZERO
+        val splitBudget = settings.totalBudget.subtract(carry)
+        val leftovers = if (settings.splitMode == BudgetSplitMode.ASK_ME) {
+            replayLeftovers(
+                settings, splitBudget, carry, originalTotalDays, currentDate,
+                activeTransactions + unpaidRecurringCharges.filterNot {
+                    it.recurrentFrequency == RecurrentFrequency.ONCE && it.date?.toLocalDate()?.isAfter(currentDate) == true
+                },
+                leftoverChoices,
+            )
         } else {
-            BigDecimal.ZERO
+            null
         }
 
-        val effectiveTotalBudget = settings.totalBudget.add(rolloverAmount).add(totalIncomeInPeriod)
+        val effectiveTotalBudget = settings.totalBudget
+            .add(totalIncomeInPeriod)
+            .subtract(totalDecreasesInPeriod)
+        val todayTransactions = activeTransactions.filter { it.date?.toLocalDate() == currentDate }
+        val regularSpentToday = todayTransactions.filter { it.amount > BigDecimal.ZERO }.sumOf { it.amount }
+        val incomeToday = todayTransactions.filter { it.amount < BigDecimal.ZERO }.sumOf { it.amount }.abs()
+
+        val recurringDueToday = unpaidRecurringCharges
+            .filter { it.date?.toLocalDate() == currentDate }
+            .sumOf { it.amount }
+        val spentToday = regularSpentToday.add(recurringDueToday)
+
         val remainingBudget = effectiveTotalBudget.subtract(totalExpensesInPeriod)
         val originalDailyBudget = when (settings.splitMode) {
             BudgetSplitMode.DYNAMIC -> {
@@ -75,6 +124,8 @@ class BudgetStateCalculator @Inject constructor(
                     BigDecimal.ZERO
                 } else {
                     val remaining = effectiveTotalBudget.subtract(totalExpensesInPeriod)
+                        .subtract(carryForFirstDay)
+                        .add(spentToday)
                     if (remaining <= BigDecimal.ZERO) {
                         BigDecimal.ZERO
                     } else {
@@ -83,9 +134,11 @@ class BudgetStateCalculator @Inject constructor(
                 }
             }
 
-            BudgetSplitMode.STATIC -> {
+            BudgetSplitMode.ASK_ME -> leftovers?.rate?.setScale(2, RoundingMode.HALF_UP) ?: BigDecimal.ZERO
+
+            BudgetSplitMode.STATIC, BudgetSplitMode.CARRY_OVER -> {
                 if (originalTotalDays > 0) {
-                    settings.totalBudget.divide(
+                    splitBudget.divide(
                         BigDecimal(originalTotalDays),
                         2,
                         RoundingMode.HALF_UP,
@@ -96,24 +149,29 @@ class BudgetStateCalculator @Inject constructor(
             }
         }
 
-        val todayTransactions = activeTransactions.filter { it.date?.toLocalDate() == currentDate }
-        val regularSpentToday = todayTransactions.filter { it.amount > BigDecimal.ZERO }.sumOf { it.amount }
-        val incomeToday = todayTransactions.filter { it.amount < BigDecimal.ZERO }.sumOf { it.amount }.abs()
-
-        val recurringDueToday = recurringExpenseCalculator.calculateRecurringDueToday(transactions, currentDate)
-        val spentToday = regularSpentToday.add(recurringDueToday)
-
         val totalSpentThisWeek = calculateSpentInSubPeriod(
-            transactions, settings.startDate, currentDate, 7
+            activeTransactions + unpaidRecurringCharges, settings.startDate, currentDate, 7
         )
         val totalSpentThisBiweek = calculateSpentInSubPeriod(
-            transactions, settings.startDate, currentDate, 14
+            activeTransactions + unpaidRecurringCharges, settings.startDate, currentDate, 14
         )
         val totalSpentThisMonth = calculateSpentInSubPeriod(
-            transactions, settings.startDate, currentDate, 30
+            activeTransactions + unpaidRecurringCharges, settings.startDate, currentDate, 30
         )
 
-        val remainingToday = originalDailyBudget.add(carryForFirstDay).add(incomeToday).subtract(spentToday)
+        val remainingToday = if (leftovers != null) {
+            leftovers.remainingToday
+        } else if (settings.splitMode == BudgetSplitMode.CARRY_OVER) {
+            val surplus =
+                if (currentDate.isBefore(settings.rollOverAppliedDate ?: settings.startDate)) BigDecimal.ZERO else carry
+            earnedAllowance(splitBudget, originalTotalDays - daysRemaining + 1, originalTotalDays)
+                .add(surplus)
+                .add(totalIncomeInPeriod)
+                .subtract(totalDecreasesInPeriod)
+                .subtract(totalExpensesInPeriod)
+        } else {
+            originalDailyBudget.add(carryForFirstDay).add(incomeToday).subtract(spentToday)
+        }
 
         val progress = if (effectiveTotalBudget > BigDecimal.ZERO) {
             totalExpensesInPeriod.divide(effectiveTotalBudget, 4, RoundingMode.HALF_UP)
@@ -123,47 +181,7 @@ class BudgetStateCalculator @Inject constructor(
             0f
         }
 
-        val allocations = if (settings.splitMode == BudgetSplitMode.DYNAMIC) {
-            // DYNAMIC: (remaining) / blocksRemaining(daysRemaining, period)
-            val a = computeDynamicAllocations(
-                totalBudget = effectiveTotalBudget,
-                totalSpentInPeriod = totalExpensesInPeriod.add(recurringDueToday),
-                totalSpentToday = spentToday,
-                daysRemaining = daysRemaining.coerceAtLeast(0),
-            )
-            Quintuple(
-                a.dailyAllocation, a.weeklyAllocation,
-                a.biweeklyAllocation, a.monthlyAllocation,
-                a.isTodayOverDailyAllocation,
-            )
-        } else {
-            // STATIC: totalBudget / (totalDays / periodBlockDays) for each
-            val totalDaysClamped = originalTotalDays.coerceAtLeast(1)
-            val totalSpent = totalExpensesInPeriod.add(recurringDueToday)
-            Quintuple(
-                daily = splitBudget(
-                    totalBudget = effectiveTotalBudget, totalSpent = totalSpent,
-                    totalDays = totalDaysClamped, daysRemaining = daysRemaining.coerceAtLeast(0),
-                    period = BudgetPeriod.DAILY, mode = BudgetSplitMode.STATIC,
-                ),
-                weekly = splitBudget(
-                    totalBudget = effectiveTotalBudget, totalSpent = totalSpent,
-                    totalDays = totalDaysClamped, daysRemaining = daysRemaining.coerceAtLeast(0),
-                    period = BudgetPeriod.WEEKLY, mode = BudgetSplitMode.STATIC,
-                ),
-                biweekly = splitBudget(
-                    totalBudget = effectiveTotalBudget, totalSpent = totalSpent,
-                    totalDays = totalDaysClamped, daysRemaining = daysRemaining.coerceAtLeast(0),
-                    period = BudgetPeriod.BIWEEKLY, mode = BudgetSplitMode.STATIC,
-                ),
-                monthly = splitBudget(
-                    totalBudget = effectiveTotalBudget, totalSpent = totalSpent,
-                    totalDays = totalDaysClamped, daysRemaining = daysRemaining.coerceAtLeast(0),
-                    period = BudgetPeriod.MONTHLY, mode = BudgetSplitMode.STATIC,
-                ),
-                isOverDaily = false,
-            )
-        }
+        val totalSpentInPeriod = totalExpensesInPeriod
 
         return BudgetState(
             remainingToday = remainingToday,
@@ -173,15 +191,78 @@ class BudgetStateCalculator @Inject constructor(
             progress = progress,
             isOverBudget = remainingBudget < BigDecimal.ZERO,
             totalBudget = effectiveTotalBudget,
-            totalSpentInPeriod = totalExpensesInPeriod.add(recurringDueToday),
+            totalSpentInPeriod = totalSpentInPeriod,
             totalSpentThisWeek = totalSpentThisWeek,
             totalSpentThisBiweek = totalSpentThisBiweek,
             totalSpentThisMonth = totalSpentThisMonth,
-            dailyAllocation = allocations.daily,
-            weeklyAllocation = allocations.weekly,
-            biweeklyAllocation = allocations.biweekly,
-            monthlyAllocation = allocations.monthly,
-            isTodayOverDailyAllocation = allocations.isOverDaily,
+            periodTotalDays = originalTotalDays,
+            reservedCharges = unpaidRecurringCharges.filter { it.date?.toLocalDate()?.isAfter(currentDate) == true },
+            splitBudget = leftovers?.rate
+                ?.multiply(BigDecimal(originalTotalDays))
+                ?.setScale(2, RoundingMode.HALF_UP)
+                ?: splitBudget,
+            pendingLeftover = leftovers?.pending ?: BigDecimal.ZERO,
+        )
+    }
+
+    private class LeftoverReplay(val rate: BigDecimal, val remainingToday: BigDecimal, val pending: BigDecimal)
+
+    private fun replayLeftovers(
+        settings: BudgetSettings,
+        splitBudget: BigDecimal,
+        carry: BigDecimal,
+        totalDays: Int,
+        currentDate: LocalDate,
+        flows: List<Transaction>,
+        choices: Map<LocalDate, LeftoverChoice>,
+    ): LeftoverReplay {
+        val start = settings.startDate
+        val end = settings.getPeriodEndDate()
+        val base = if (totalDays > 0) {
+            splitBudget.divide(BigDecimal(totalDays), MathContext.DECIMAL64)
+        } else {
+            BigDecimal.ZERO
+        }
+        if (currentDate.isBefore(start)) {
+            return LeftoverReplay(base, flows.sumOf { it.amount }.negate(), BigDecimal.ZERO)
+        }
+        val lastDay = minOf(currentDate, end)
+        val outflow = flows
+            .groupBy { (it.date?.toLocalDate() ?: lastDay).coerceIn(start, lastDay) }
+            .mapValues { (_, dayFlows) -> dayFlows.sumOf { it.amount } }
+        val surplusDay = maxOf(settings.rollOverAppliedDate ?: start, start)
+
+        var rate = base
+        var pending = BigDecimal.ZERO
+        var allowance = BigDecimal.ZERO
+        var day = start
+        while (!day.isAfter(lastDay)) {
+            if (day != start) {
+                pending += allowance.subtract(outflow[day.minusDays(1)] ?: BigDecimal.ZERO)
+            }
+            allowance = rate
+            if (pending.signum() >= 0 && choices[day] == LeftoverChoice.CARRY) {
+                allowance += pending
+                pending = BigDecimal.ZERO
+            } else if (pending.signum() < 0 || choices[day] == LeftoverChoice.SPREAD) {
+                val daysLeft = totalDays - ChronoUnit.DAYS.between(start, day).toInt()
+                rate += pending.divide(BigDecimal(daysLeft), MathContext.DECIMAL64)
+                allowance = rate
+                pending = BigDecimal.ZERO
+            }
+            if (day == surplusDay) allowance += carry
+            day = day.plusDays(1)
+        }
+
+        var remaining = allowance.subtract(outflow[lastDay] ?: BigDecimal.ZERO)
+        if (currentDate.isAfter(end)) {
+            remaining += pending
+            pending = BigDecimal.ZERO
+        }
+        return LeftoverReplay(
+            rate = rate,
+            remainingToday = remaining.setScale(2, RoundingMode.HALF_UP),
+            pending = pending.setScale(2, RoundingMode.HALF_UP),
         )
     }
 
@@ -198,7 +279,7 @@ class BudgetStateCalculator @Inject constructor(
         val blockStart = budgetStart.plusDays(currentBlockIndex * blockDays)
         val blockEnd = blockStart.plusDays(blockDays.toLong() - 1)
 
-        return transactions.filter { !it.isDeleted }
+        return transactions
             .filter {
                 val txDate = it.date?.toLocalDate()
                 txDate != null && !txDate.isBefore(blockStart) && !txDate.isAfter(blockEnd)
@@ -206,11 +287,3 @@ class BudgetStateCalculator @Inject constructor(
             .sumOf { it.amount }
     }
 }
-
-private data class Quintuple(
-    val daily: BigDecimal,
-    val weekly: BigDecimal,
-    val biweekly: BigDecimal,
-    val monthly: BigDecimal,
-    val isOverDaily: Boolean,
-)

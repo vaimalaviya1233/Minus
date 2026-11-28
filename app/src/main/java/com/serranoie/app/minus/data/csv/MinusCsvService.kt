@@ -37,6 +37,8 @@ class MinusCsvService @Inject constructor(
     suspend fun exportAllTransactions(outputStream: OutputStream) {
         val transactions = repository.getTransactions().first()
         val archivedBudgets = repository.getArchivedBudgets().first()
+        val paidOccurrences = repository.getPaidRecurrentOccurrences().first()
+        val pockets = repository.getSavingsPockets().first()
         val settings = repository.getBudgetSettingsSync()
         val userSettings = settingsRepository.getSettings()
         val metadata = settings?.let {
@@ -46,24 +48,65 @@ class MinusCsvService @Inject constructor(
                 currentPeriodId = userSettings.currentPeriodId,
             )
         }
-        exporter.export(transactions, archivedBudgets, metadata, outputStream)
+        exporter.export(transactions, archivedBudgets, metadata, paidOccurrences, outputStream, pockets)
     }
 
-    suspend fun importTransactions(inputStream: InputStream): CsvImportResult {
+    fun previewImport(inputStream: InputStream): CsvImportPreview = parser.parse(inputStream).toPreview()
+
+    suspend fun hasNoLocalData(): Boolean {
+        return repository.getBudgetSettingsSync() == null &&
+                repository.getRecentTransactions(1).isEmpty()
+    }
+
+    suspend fun importTransactions(
+        inputStream: InputStream,
+        allowIncompleteFullRestore: Boolean = false,
+    ): CsvImportResult {
         val payload = parser.parse(inputStream)
         val rows = payload.rows
 
-        val reusable = rows.filter { it.id > 0L }.map { it.toDomainTransaction() }
-        val fresh = rows.filter { it.id == 0L }.map { it.toDomainTransaction() }
+        // Rows only carry free-text comments, so resolve/create the matching category per
+        // distinct comment the same way manual entry does (BudgetTransactionHandler), otherwise
+        // imported transactions would all fall back to "Uncategorized".
+        val categoryIdsByComment = rows.mapNotNull { it.comment.trim().ifBlank { null } }
+            .distinct()
+            .associateWith { repository.findOrCreateCategory(it).id }
 
-        if (reusable.isNotEmpty()) {
-            repository.upsertTransactions(reusable)
-        }
+        val reusable = rows.filter { it.id > 0L }
+            .map { it.toDomainTransaction(categoryId = categoryIdsByComment[it.comment.trim()]) }
+        val fresh = rows.filter { it.id == 0L }
+            .map { it.toDomainTransaction(categoryId = categoryIdsByComment[it.comment.trim()]) }
 
-        fresh.forEach { repository.addTransaction(it.copy(id = 0L)) }
-
-        if (payload.archivedBudgets.isNotEmpty()) {
-            repository.upsertArchivedBudgets(payload.archivedBudgets)
+        if (payload.metadata != null) {
+            if (payload.errors.isNotEmpty() && !allowIncompleteFullRestore) {
+                return CsvImportResult(
+                    imported = 0,
+                    discarded = payload.errors.size,
+                    errors = payload.errors,
+                )
+            }
+            repository.replaceAllTransactions(
+                transactions = reusable + fresh.map { it.copy(id = 0L) },
+                paidOccurrences = payload.paidOccurrences,
+                pockets = payload.pockets,
+            )
+            repository.replaceAllArchivedBudgets(payload.archivedBudgets)
+        } else {
+            payload.pockets.forEach { repository.saveSavingsPocket(it) }
+            if (reusable.isNotEmpty()) {
+                repository.upsertTransactions(reusable)
+            }
+            fresh.forEach { repository.addTransaction(it.copy(id = 0L)) }
+            if (payload.archivedBudgets.isNotEmpty()) {
+                repository.upsertArchivedBudgets(payload.archivedBudgets)
+            }
+            payload.paidOccurrences.forEach { occurrence ->
+                repository.markRecurrentOccurrencePaid(
+                    occurrence.transactionId,
+                    occurrence.occurrenceDate,
+                    occurrence.status,
+                )
+            }
         }
 
         payload.metadata?.let { metadata ->

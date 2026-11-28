@@ -1,10 +1,12 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 
 package com.serranoie.app.minus.presentation.ui.analytics.dialogs
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,13 +23,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,11 +43,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.serranoie.app.minus.R
@@ -53,19 +59,23 @@ import com.serranoie.app.minus.domain.model.ArchivedBudget
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
+import com.serranoie.app.minus.presentation.ui.theme.component.WavyDivider
 import com.serranoie.app.minus.presentation.ui.theme.labelMediumCondensed
+import com.serranoie.app.minus.presentation.util.Utils.strongHapticFeedback
+import com.serranoie.app.minus.presentation.util.censor
 import com.serranoie.app.minus.presentation.util.font.calcAdaptiveFont
 import com.serranoie.app.minus.presentation.util.combineColors
 import com.serranoie.app.minus.presentation.util.font.format.formatCurrencySymbolOnly
+import com.serranoie.app.minus.presentation.util.font.format.localizedFormatter
 import java.math.BigDecimal
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 
 @Composable
 fun PastPeriodsBottomSheet(
     periods: List<ArchivedBudget>,
     allTransactions: List<Transaction> = emptyList(),
     onPeriodClick: (ArchivedBudget) -> Unit,
+    onPeriodDelete: (ArchivedBudget) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -75,7 +85,13 @@ fun PastPeriodsBottomSheet(
         Text(
             text = stringResource(R.string.past_periods_title),
             style = MaterialTheme.typography.titleLargeEmphasized,
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 2.dp)
+        )
+        Text(
+            text = stringResource(R.string.past_periods_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
         )
 
         if (periods.isEmpty()) {
@@ -92,16 +108,22 @@ fun PastPeriodsBottomSheet(
                 )
             }
         } else {
+            val firstEstimatedIndex = periods.indexOfFirst { it.periodId < 0L }
+
             LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(periods) { period ->
+                itemsIndexed(periods, key = { _, period -> period.periodId }) { index, period ->
+                    if (index == firstEstimatedIndex) {
+                        WavyDivider(text = stringResource(R.string.past_periods_estimated_divider))
+                    }
                     ArchivedPeriodCard(
                         period = period,
                         allTransactions = allTransactions,
-                        onClick = { onPeriodClick(period) }
+                        onClick = { onPeriodClick(period) },
+                        onDelete = { onPeriodDelete(period) },
                     )
                 }
             }
@@ -113,27 +135,36 @@ fun PastPeriodsBottomSheet(
 private fun ArchivedPeriodCard(
     period: ArchivedBudget,
     allTransactions: List<Transaction>,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val isVirtual = period.periodId < 0L
+    val view = LocalView.current
 
     val periodTransactions = remember(period, allTransactions) {
-        val filteredById =
-            allTransactions.filter { it.periodId == period.periodId && !it.isDeleted && period.periodId > 0 }
-        if (filteredById.isNotEmpty()) {
-            filteredById
-        } else {
+        if (isVirtual) {
             allTransactions.filter { tx ->
                 val date = tx.date?.toLocalDate() ?: return@filter false
                 !date.isBefore(period.startDate) && !date.isAfter(period.endDate) && !tx.isDeleted
             }
+        } else {
+            allTransactions.filter { it.periodId == period.periodId && !it.isDeleted }
         }
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = stringResource(R.string.delete),
+                onLongClick = if (isVirtual) null else {
+                    {
+                        view.strongHapticFeedback()
+                        onDelete()
+                    }
+                },
+            ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = combineColors(
@@ -158,12 +189,10 @@ private fun ArchivedPeriodCard(
                     ) {
                         Text(
                             text = "${
-                                period.startDate.format(
-                                    DateTimeFormatter.ofPattern("dd MMM")
+                                period.startDate.let(localizedFormatter("dd MMM")
                                 )
                             } - ${
-                                period.endDate.format(
-                                    DateTimeFormatter.ofPattern("dd MMM yyyy")
+                                period.endDate.let(localizedFormatter("dd MMM yyyy")
                                 )
                             }",
                             style = MaterialTheme.typography.titleSmallEmphasized,
@@ -171,7 +200,9 @@ private fun ArchivedPeriodCard(
                     }
                 }
 
-                if (!isVirtual) {
+                if (isVirtual) {
+                    EstimatedChip()
+                } else {
                     StatusChip(period)
                 }
             }
@@ -201,6 +232,7 @@ private fun ArchivedPeriodCard(
                             style = MaterialTheme.typography.titleLargeEmphasized
                         )
                         Text(
+                            modifier = Modifier.censor().basicMarquee(),
                             text = spentFormatted,
                             style = MaterialTheme.typography.titleLargeEmphasized.copy(
                                 fontSize = adaptiveFontSize,
@@ -238,6 +270,7 @@ private fun ArchivedPeriodCard(
                                 style = MaterialTheme.typography.titleLargeEmphasized
                             )
                             Text(
+                                modifier = Modifier.censor().basicMarquee(),
                                 text = budgetFormatted,
                                 style = MaterialTheme.typography.titleLargeEmphasized.copy(
                                     fontSize = adaptiveFontSize
@@ -254,6 +287,7 @@ private fun ArchivedPeriodCard(
             CategoryDistributionBar(
                 transactions = periodTransactions,
                 totalBudget = if (isVirtual) null else period.totalBudget,
+                totalSpent = period.spentAmount,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -264,12 +298,14 @@ private fun ArchivedPeriodCard(
 private fun CategoryDistributionBar(
     transactions: List<Transaction>,
     totalBudget: BigDecimal?,
+    totalSpent: BigDecimal,
     modifier: Modifier = Modifier
 ) {
     val uncategorizedLabel = stringResource(R.string.categories_chart_uncategorized)
     val recurrentLabel = stringResource(R.string.tutorial_recurrent_title)
+    val savedLabel = stringResource(R.string.past_periods_saved_label)
 
-    val data = remember(transactions, totalBudget, uncategorizedLabel, recurrentLabel) {
+    val data = remember(transactions, totalBudget, totalSpent, uncategorizedLabel, recurrentLabel) {
         val recurrentTotal = transactions.filter { it.isRecurrent }.sumOf { it.amount }
         val categoryTotals = transactions
             .filter { !it.isRecurrent }
@@ -277,11 +313,14 @@ private fun CategoryDistributionBar(
             .mapValues { (_, txs) -> txs.sumOf { it.amount } }
             .toList()
             .sortedByDescending { it.second }
-            .take(4)
 
-        val totalSpent = transactions.sumOf { it.amount }
         val base = totalBudget ?: totalSpent.coerceAtLeast(BigDecimal.ONE)
         val isOverBudget = totalBudget != null && totalSpent > totalBudget
+        val remaining = if (totalBudget != null && totalSpent < totalBudget) {
+            totalBudget - totalSpent
+        } else {
+            BigDecimal.ZERO
+        }
 
         val segments = mutableListOf<DistributionSegment>()
 
@@ -314,7 +353,8 @@ private fun CategoryDistributionBar(
             totalSpent = totalSpent,
             totalBudget = totalBudget,
             totalWeight = totalWeight,
-            isOverBudget = isOverBudget
+            isOverBudget = isOverBudget,
+            remaining = remaining,
         )
     }
 
@@ -332,6 +372,16 @@ private fun CategoryDistributionBar(
         Color(0xFFF06292),
     )
     val recurrentColor = MaterialTheme.colorScheme.outline
+    val hasRecurrentSegment = data.segments.any { it.isRecurrent }
+
+    fun colorFor(index: Int, segment: DistributionSegment): Color {
+        if (segment.isRecurrent) return recurrentColor
+        val categoryIndex = index - if (hasRecurrentSegment) 1 else 0
+        return colors[categoryIndex.mod(colors.size)]
+    }
+
+    val savedStripeColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    val savedBackgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
@@ -339,7 +389,6 @@ private fun CategoryDistributionBar(
                 .fillMaxWidth()
                 .height(14.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
         ) {
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -347,29 +396,40 @@ private fun CategoryDistributionBar(
             ) {
                 data.segments.forEachIndexed { index, segment ->
                     val weight = (segment.amount.toFloat() / data.totalWeight).coerceAtLeast(0.01f)
-                    val color =
-                        if (segment.isRecurrent) recurrentColor else colors.getOrElse(index - if (data.segments.any { it.isRecurrent }) 1 else 0) { MaterialTheme.colorScheme.outlineVariant }
 
                     Box(
                         modifier = Modifier
                             .weight(weight)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(4.dp))
-                            .background(color)
+                            .background(colorFor(index, segment))
                     )
                 }
 
-                if (data.totalBudget != null && data.totalSpent < data.totalBudget) {
-                    val remaining = (data.totalBudget - data.totalSpent).toFloat()
-                    if (remaining > 0) {
-                        Box(
-                            modifier = Modifier
-                                .weight(remaining / data.totalWeight)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        )
-                    }
+                if (data.remaining > BigDecimal.ZERO) {
+                    val weight = (data.remaining.toFloat() / data.totalWeight).coerceAtLeast(0.0001f)
+                    Box(
+                        modifier = Modifier
+                            .weight(weight)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(savedBackgroundColor)
+                            .drawBehind {
+                                val stripeWidth = 1.5.dp.toPx()
+                                val gap = 3.5.dp.toPx()
+                                val spacing = stripeWidth + gap
+                                var x = -size.height
+                                while (x < size.width) {
+                                    drawLine(
+                                        color = savedStripeColor,
+                                        start = Offset(x, size.height),
+                                        end = Offset(x + size.height, 0f),
+                                        strokeWidth = stripeWidth,
+                                    )
+                                    x += spacing
+                                }
+                            }
+                    )
                 }
             }
         }
@@ -379,8 +439,7 @@ private fun CategoryDistributionBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             itemsIndexed(data.segments) { index, segment ->
-                val color =
-                    if (segment.isRecurrent) recurrentColor else colors.getOrElse(index - if (data.segments.any { it.isRecurrent }) 1 else 0) { MaterialTheme.colorScheme.outlineVariant }
+                val color = colorFor(index, segment)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -395,6 +454,27 @@ private fun CategoryDistributionBar(
                         color = color,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            if (data.remaining > BigDecimal.ZERO) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(savedBackgroundColor)
+                                .border(0.5.dp, savedStripeColor, CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = savedLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -412,7 +492,8 @@ private data class DistributionData(
     val totalSpent: BigDecimal,
     val totalBudget: BigDecimal?,
     val totalWeight: Float,
-    val isOverBudget: Boolean
+    val isOverBudget: Boolean,
+    val remaining: BigDecimal,
 )
 
 @Composable
@@ -453,7 +534,9 @@ private fun StatusChip(period: ArchivedBudget) {
                 modifier = Modifier.size(16.dp)
             )
             Text(
+                modifier = Modifier.censor().basicMarquee(),
                 text = text,
+                maxLines = 1,
                 style = MaterialTheme.typography.labelMediumCondensed,
                 color = color,
                 fontWeight = FontWeight.Bold
@@ -462,7 +545,35 @@ private fun StatusChip(period: ArchivedBudget) {
     }
 }
 
-@Preview(showBackground = true)
+@Composable
+private fun EstimatedChip() {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(
+        color = color.copy(alpha = 0.1f), shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.History,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = stringResource(R.string.past_periods_status_estimated),
+                style = MaterialTheme.typography.labelMediumCondensed,
+                color = color,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@PreviewLightDark
 @Composable
 private fun PastPeriodsBottomSheetPreview() {
     val today = LocalDate.now()

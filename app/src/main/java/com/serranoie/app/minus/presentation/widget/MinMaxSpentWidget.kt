@@ -16,7 +16,6 @@ import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
@@ -42,8 +41,8 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.Transaction
+import com.serranoie.app.minus.presentation.util.font.format.formatLocalized
 import java.math.BigDecimal
-import java.text.SimpleDateFormat
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
@@ -128,7 +127,7 @@ class MinMaxSpentWidget : GlanceAppWidget() {
         maxChartIndex: Int,
     ) {
         Box(
-            modifier = GlanceModifier.fillMaxSize().background(GlanceTheme.colors.surface)
+            modifier = GlanceModifier.fillMaxSize().widgetBackground(GlanceTheme.colors.surface)
                 .clickable(actionRunCallback<OpenAppAction>()).padding(8.dp),
         ) {
             Row(
@@ -302,13 +301,12 @@ suspend fun updateMinMaxSpentWidget(
     val minSpent = activeSpends.minByOrNull { it.amount }
     val maxSpent = activeSpends.maxByOrNull { it.amount }
     val maxAmount = activeSpends.maxOfOrNull { it.amount } ?: BigDecimal.ZERO
-    val dateFormat = SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+    val dateFormat: (Date) -> String = { it.formatLocalized("dd MMM yyyy HH:mm") }
     val orderedSpends = activeSpends.sortedBy { it.date }
     val minChart = buildSelectedChartWindow(orderedSpends, minSpent, maxAmount)
     val maxChart = buildSelectedChartWindow(orderedSpends, maxSpent, maxAmount)
 
-    val manager = GlanceAppWidgetManager(context)
-    val glanceIds = manager.getGlanceIds(MinMaxSpentWidget::class.java)
+    val glanceIds = boundGlanceIds(context, MinMaxSpentWidgetReceiver::class.java, MinMaxSpentWidget::class.java)
 
     glanceIds.forEach { glanceId ->
         updateAppWidgetState(context, glanceId) { prefs ->
@@ -317,14 +315,14 @@ suspend fun updateMinMaxSpentWidget(
             prefs[minAmountKey] = minSpent?.amount?.toInt() ?: 0
             prefs[maxAmountKey] = maxSpent?.amount?.toInt() ?: 0
             prefs[minDateKey] = minSpent?.date?.let {
-                dateFormat.format(
+                dateFormat(
                     Date.from(
                         it.atZone(ZoneId.systemDefault()).toInstant()
                     )
                 )
             } ?: "-"
             prefs[maxDateKey] = maxSpent?.date?.let {
-                dateFormat.format(
+                dateFormat(
                     Date.from(
                         it.atZone(ZoneId.systemDefault()).toInstant()
                     )

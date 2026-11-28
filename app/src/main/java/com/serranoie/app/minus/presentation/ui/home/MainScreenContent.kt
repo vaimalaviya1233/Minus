@@ -1,7 +1,8 @@
-﻿package com.serranoie.app.minus.presentation.ui.home
+package com.serranoie.app.minus.presentation.ui.home
 
 import android.content.res.Configuration
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Settings
@@ -66,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -76,6 +80,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewScreenSizes
 import androidx.compose.ui.unit.Density
@@ -84,10 +89,15 @@ import androidx.compose.ui.zIndex
 import androidx.wear.compose.material.ExperimentalWearMaterialApi
 import androidx.wear.compose.material.SwipeableState
 import androidx.wear.compose.material.rememberSwipeableState
+import com.serranoie.app.minus.R
+import com.serranoie.app.minus.domain.calculator.pickCategory
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
+import com.serranoie.app.minus.domain.model.BudgetSplitMode
 import com.serranoie.app.minus.domain.model.BudgetState
 import com.serranoie.app.minus.domain.model.FirstLaunchTutorialStage
+import com.serranoie.app.minus.domain.model.LeftoverChoice
+import com.serranoie.app.minus.domain.model.SupportedCurrency
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.presentation.LocalWindowInsets
 import com.serranoie.app.minus.presentation.LocalWindowSize
@@ -96,6 +106,8 @@ import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetEditorInt
 import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetNumpadIntent
 import com.serranoie.app.minus.presentation.ui.editor.AnimState
 import com.serranoie.app.minus.presentation.ui.editor.Editor
+import com.serranoie.app.minus.presentation.ui.editor.receipt.ReceiptCameraSheet
+import com.serranoie.app.minus.presentation.ui.editor.receipt.ReceiptScannerState
 import com.serranoie.app.minus.presentation.ui.history.HistoryScreen
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.colorButton
@@ -107,11 +119,16 @@ import com.serranoie.app.minus.presentation.ui.theme.component.animatedHeightPx
 import com.serranoie.app.minus.presentation.ui.theme.component.animatedRequiredHeightPx
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditStage
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditorState
+import com.serranoie.app.minus.presentation.ui.theme.component.numpad.LeftoverChoiceList
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.Numpad
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.SavedCategoriesGrid
+import com.serranoie.app.minus.presentation.ui.editor.category.CategoryLimitsUi
 import com.serranoie.app.minus.presentation.ui.theme.isNightMode
 import com.serranoie.app.minus.presentation.ui.tutorial.TutorialBoxState
+import com.serranoie.app.minus.presentation.ui.tutorial.TutorialBox
+import com.serranoie.app.minus.presentation.ui.tutorial.TutorialTooltip
 import com.serranoie.app.minus.presentation.ui.tutorial.markForTutorial
+import com.serranoie.app.minus.presentation.ui.tutorial.rememberTutorialBoxState
 import com.serranoie.app.minus.presentation.util.LocalCensorMode
 import com.serranoie.app.minus.presentation.util.StatusBarPadding
 import kotlinx.coroutines.Job
@@ -138,6 +155,8 @@ fun MainScreenContent(
     val showCreditQuickToggleFeature = mainScreenState.showCreditQuickToggleFeature
     val directCategoryPopupEnabled = mainScreenState.directCategoryPopupEnabled
     val categoryGridModeEnabled = mainScreenState.categoryGridModeEnabled
+    val extraNoteEnabled = mainScreenState.extraNoteEnabled
+    val newCategoryTagEnabled = mainScreenState.newCategoryTagEnabled
     val showBudgetPeriodSheet = mainScreenState.showBudgetPeriodSheet
     val forceBudgetPeriodSheetSetup = mainScreenState.forceBudgetPeriodSheetSetup
     val selectedViewPeriod = mainScreenState.selectedViewPeriod
@@ -145,6 +164,14 @@ fun MainScreenContent(
     val topSheetState = rememberSwipeableState(TopSheetValue.HalfExpanded)
     var nightMode by remember { mutableStateOf(false) }
     var showCategoryGrid by remember { mutableStateOf(false) }
+    var leftoverChoiceOpen by remember { mutableStateOf(false) }
+    val hasPendingLeftover = !budgetUiState.hasUnresolvedRolloverSurplus &&
+        (budgetUiState.budgetState?.pendingLeftover?.signum() ?: 0) > 0
+    LaunchedEffect(hasPendingLeftover) {
+        if (!hasPendingLeftover) leftoverChoiceOpen = false
+    }
+    val showLeftoverChoice = leftoverChoiceOpen && hasPendingLeftover
+    BackHandler(enabled = showLeftoverChoice) { leftoverChoiceOpen = false }
 
     LaunchedEffect(budgetUiState.numpadInput) {
         if (budgetUiState.numpadInput.isEmpty() && showCategoryGrid) {
@@ -183,6 +210,40 @@ fun MainScreenContent(
                 SnackbarResult.Dismissed -> actions.onProcessIntent(MainScreenUiIntent.DismissSnackbar)
             }
         }
+    }
+
+    val receiptScanHintMessage = stringResource(R.string.receipt_scan_hint)
+    val receiptScanHintAction = stringResource(R.string.receipt_scan_hint_action)
+
+    LaunchedEffect(mainScreenState.showReceiptScanHint) {
+        if (!mainScreenState.showReceiptScanHint) return@LaunchedEffect
+        actions.onProcessIntent(MainScreenUiIntent.ReceiptScanHintShown)
+        coroutineScope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = receiptScanHintMessage,
+                actionLabel = receiptScanHintAction,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) actions.receiptScanner?.launch?.invoke()
+        }
+    }
+
+    val budgetLoadFailedMessage = stringResource(R.string.budget_load_failed)
+    val budgetCorruptDataMessage = stringResource(R.string.budget_load_corrupt_data)
+    val budgetRetryLabel = stringResource(R.string.budget_load_retry)
+
+    LaunchedEffect(budgetUiState.error) {
+        val message = when (budgetUiState.error) {
+            BudgetUiState.Error.LoadFailed -> budgetLoadFailedMessage
+            BudgetUiState.Error.CorruptData -> budgetCorruptDataMessage
+            null -> return@LaunchedEffect
+        }
+        val result = snackbarHostState.showSnackbar(
+            message = message,
+            actionLabel = budgetRetryLabel,
+            duration = SnackbarDuration.Indefinite,
+        )
+        if (result == SnackbarResult.ActionPerformed) actions.onRetryBudgetLoad()
     }
 
     fun queueDeleteWithUndo(
@@ -240,6 +301,12 @@ fun MainScreenContent(
 
     nightMode = isNightMode()
 
+    val historyTutorialState = rememberTutorialBoxState(
+        order = HistoryTutorialOrder,
+        virtual = emptySet(),
+    )
+    var historyTutorialVisible by remember { mutableStateOf(false) }
+
     LaunchedEffect(windowSizeClass) {
         if (windowSizeClass != WindowWidthSizeClass.Compact && !budgetUiState.isCalculation) {
             actions.onProcessIntent(
@@ -250,171 +317,258 @@ fun MainScreenContent(
         }
     }
 
-    Row(modifier = Modifier.fillMaxSize()) {
-        if (windowSizeClass == WindowWidthSizeClass.Expanded) {
-            MainNavigationRail(
-                expanded = shouldExpandRail,
-                onNavigateToAnalytics = actions.onNavigateToAnalytics,
-                onNavigateToSettings = actions.onNavigateToSettings,
-                tutorialBoxState = tutorialBoxState,
-            )
-        }
-
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surface),
-        ) {
-            val contentHeight = constraints.maxHeight.toFloat()
-            val contentWidth = constraints.maxWidth.toFloat()
-
-            if (windowSizeClass != WindowWidthSizeClass.Expanded) {
-                val actionsForLayout =
-                    remember(actions, snackbarHostState) {
-                        actions.copy(
-                            onShowSnackbar = { message ->
-                                coroutineScope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        message = message,
-                                        duration = SnackbarDuration.Short,
-                                    )
-                                }
-                            },
-                        )
-                    }
-
-                val featureFlagsForLayout =
-                    remember(
-                        showCreditQuickToggleFeature,
-                        directCategoryPopupEnabled,
-                        categoryGridModeEnabled,
-                    ) {
-                        MainScreenFeatureFlags(
-                            showCreditQuickToggleFeature = showCreditQuickToggleFeature,
-                            directCategoryPopupEnabled = directCategoryPopupEnabled,
-                            categoryGridModeEnabled = categoryGridModeEnabled,
-                        )
-                    }
-
-                val budgetPeriodStateForLayout =
-                    remember(
-                        showBudgetPeriodSheet,
-                        forceBudgetPeriodSheetSetup,
-                        selectedViewPeriod,
-                        actions,
-                    ) {
-                        MainScreenBudgetPeriodState(
-                            showBudgetPeriodSheet = showBudgetPeriodSheet,
-                            forceBudgetPeriodSheetSetup = forceBudgetPeriodSheetSetup,
-                            selectedViewPeriod = selectedViewPeriod,
-                            onPeriodSelected = actions.onPeriodSelected,
-                        )
-                    }
-
-                PhoneLayout(
-                    budgetUiState = budgetUiState,
-                    actions = actionsForLayout,
-                    featureFlags = featureFlagsForLayout,
-                    budgetPeriodState = budgetPeriodStateForLayout,
-                    topSheetState = topSheetState,
-                    contentHeight = contentHeight,
-                    contentWidth = contentWidth,
-                    localDensity = localDensity,
-                    windowInsets = windowInsets,
-                    showCategoryGrid = showCategoryGrid,
-                    onShowCategoryGrid = { showCategoryGrid = true },
-                    onHideCategoryGrid = { showCategoryGrid = false },
-                    openWalletOnStart = openWalletOnStart,
-                    quickLogSwipeModifier = quickLogSwipeModifier,
-                    queueDeleteWithUndo = ::queueDeleteWithUndo,
-                    cancelPendingDelete = ::cancelPendingDelete,
-                    showInfoSnackbar = ::showInfoSnackbar,
-                    snackbarHostState = snackbarHostState,
-                    tutorialBoxState = tutorialBoxState,
+    TutorialBox(
+        showTutorial = historyTutorialVisible,
+        state = historyTutorialState,
+        onTutorialCompleted = {
+            historyTutorialVisible = false
+            actions.onProcessIntent(MainScreenUiIntent.SetHistoryTutorialCompleted(true))
+        },
+        tutorialTarget = { index ->
+            when (index) {
+                0 -> TutorialTooltip(
+                    title = stringResource(R.string.tutorial_history_budget_title),
+                    description = stringResource(R.string.tutorial_history_budget_description),
                 )
-            } else {
-                val actionsForLayout =
-                    remember(actions, snackbarHostState) {
-                        actions.copy(
-                            onShowSnackbar = { message ->
-                                coroutineScope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        message = message,
-                                        duration = SnackbarDuration.Short,
-                                    )
-                                }
-                            },
-                        )
-                    }
 
-                val featureFlagsForLayout =
-                    remember(
-                        showCreditQuickToggleFeature,
-                        directCategoryPopupEnabled,
-                        categoryGridModeEnabled,
-                    ) {
-                        MainScreenFeatureFlags(
-                            showCreditQuickToggleFeature = showCreditQuickToggleFeature,
-                            directCategoryPopupEnabled = directCategoryPopupEnabled,
-                            categoryGridModeEnabled = categoryGridModeEnabled,
-                        )
-                    }
+                1 -> TutorialTooltip(
+                    title = stringResource(R.string.tutorial_history_recurrent_title),
+                    description = stringResource(R.string.tutorial_history_recurrent_description),
+                )
 
-                val budgetPeriodStateForLayout =
-                    remember(
-                        showBudgetPeriodSheet,
-                        forceBudgetPeriodSheetSetup,
-                        selectedViewPeriod,
-                        actions,
-                    ) {
-                        MainScreenBudgetPeriodState(
-                            showBudgetPeriodSheet = showBudgetPeriodSheet,
-                            forceBudgetPeriodSheetSetup = forceBudgetPeriodSheetSetup,
-                            selectedViewPeriod = selectedViewPeriod,
-                            onPeriodSelected = actions.onPeriodSelected,
-                        )
-                    }
+                2 -> TutorialTooltip(
+                    title = stringResource(R.string.tutorial_history_transaction_title),
+                    description = stringResource(R.string.tutorial_history_transaction_description),
+                )
 
-                // Expanded (>= 840dp): two-pane tablet layout
-                TabletLayout(
-                    budgetUiState = budgetUiState,
-                    actions = actionsForLayout,
-                    featureFlags = featureFlagsForLayout,
-                    budgetPeriodState = budgetPeriodStateForLayout,
-                    contentHeight = contentHeight,
-                    contentWidth = contentWidth,
-                    localDensity = localDensity,
-                    windowInsets = windowInsets,
-                    showCategoryGrid = showCategoryGrid,
-                    onShowCategoryGrid = { showCategoryGrid = true },
-                    onHideCategoryGrid = { showCategoryGrid = false },
-                    openWalletOnStart = openWalletOnStart,
-                    quickLogSwipeModifier = quickLogSwipeModifier,
-                    queueDeleteWithUndo = ::queueDeleteWithUndo,
-                    cancelPendingDelete = ::cancelPendingDelete,
-                    showInfoSnackbar = ::showInfoSnackbar,
-                    snackbarHostState = snackbarHostState,
+                3 -> TutorialTooltip(
+                    title = stringResource(R.string.tutorial_history_past_period_title),
+                    description = stringResource(R.string.tutorial_history_past_period_description),
+                )
+
+                else -> Unit
+            }
+        },
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (windowSizeClass == WindowWidthSizeClass.Expanded) {
+                MainNavigationRail(
+                    expanded = shouldExpandRail,
+                    onNavigateToAnalytics = actions.onNavigateToAnalytics,
+                    onNavigateToSettings = actions.onNavigateToSettings,
                     tutorialBoxState = tutorialBoxState,
                 )
             }
 
-            SnackbarHost(
-                hostState = snackbarHostState,
+            BoxWithConstraints(
                 modifier =
                     Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 16.dp, vertical = 20.dp)
-                        .navigationBarsPadding(),
-            ) { snackbarData ->
-                Snackbar(
-                    snackbarData = snackbarData,
-                    actionColor = MaterialTheme.colorScheme.tertiaryContainer,
-                )
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surface),
+            ) {
+                val contentHeight = constraints.maxHeight.toFloat()
+                val contentWidth = constraints.maxWidth.toFloat()
+
+                if (windowSizeClass != WindowWidthSizeClass.Expanded) {
+                    val actionsForLayout =
+                        remember(actions, snackbarHostState) {
+                            actions.copy(
+                                onShowSnackbar = { message ->
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            message = message,
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+
+                    val featureFlagsForLayout =
+                        remember(
+                            showCreditQuickToggleFeature,
+                            directCategoryPopupEnabled,
+                            categoryGridModeEnabled,
+                            extraNoteEnabled,
+                            newCategoryTagEnabled,
+                        ) {
+                            MainScreenFeatureFlags(
+                                showCreditQuickToggleFeature = showCreditQuickToggleFeature,
+                                directCategoryPopupEnabled = directCategoryPopupEnabled,
+                                categoryGridModeEnabled = categoryGridModeEnabled,
+                                extraNoteEnabled = extraNoteEnabled,
+                                newCategoryTagEnabled = newCategoryTagEnabled,
+                            )
+                        }
+
+                    val budgetPeriodStateForLayout =
+                        remember(
+                            showBudgetPeriodSheet,
+                            forceBudgetPeriodSheetSetup,
+                            selectedViewPeriod,
+                            actions,
+                            showLeftoverChoice,
+                        ) {
+                            MainScreenBudgetPeriodState(
+                                showBudgetPeriodSheet = showBudgetPeriodSheet,
+                                forceBudgetPeriodSheetSetup = forceBudgetPeriodSheetSetup,
+                                selectedViewPeriod = selectedViewPeriod,
+                                onPeriodSelected = actions.onPeriodSelected,
+                                showLeftoverChoice = showLeftoverChoice,
+                                onLeftoverChoiceVisible = { leftoverChoiceOpen = it },
+                            )
+                        }
+
+                    PhoneLayout(
+                        budgetUiState = budgetUiState,
+                        actions = actionsForLayout,
+                        featureFlags = featureFlagsForLayout,
+                        budgetPeriodState = budgetPeriodStateForLayout,
+                        topSheetState = topSheetState,
+                        contentHeight = contentHeight,
+                        contentWidth = contentWidth,
+                        localDensity = localDensity,
+                        windowInsets = windowInsets,
+                        showCategoryGrid = showCategoryGrid,
+                        onShowCategoryGrid = { showCategoryGrid = true },
+                        onHideCategoryGrid = { showCategoryGrid = false },
+                        openWalletOnStart = openWalletOnStart,
+                        quickLogSwipeModifier = quickLogSwipeModifier,
+                        queueDeleteWithUndo = ::queueDeleteWithUndo,
+                        cancelPendingDelete = ::cancelPendingDelete,
+                        showInfoSnackbar = ::showInfoSnackbar,
+                        snackbarHostState = snackbarHostState,
+                        historyTutorialState = historyTutorialState,
+                        onHistoryTutorialVisibilityChanged = { historyTutorialVisible = it },
+                        tutorialBoxState = tutorialBoxState,
+                    )
+                } else {
+                    val actionsForLayout =
+                        remember(actions, snackbarHostState) {
+                            actions.copy(
+                                onShowSnackbar = { message ->
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            message = message,
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+
+                    val featureFlagsForLayout =
+                        remember(
+                            showCreditQuickToggleFeature,
+                            directCategoryPopupEnabled,
+                            categoryGridModeEnabled,
+                            extraNoteEnabled,
+                            newCategoryTagEnabled,
+                        ) {
+                            MainScreenFeatureFlags(
+                                showCreditQuickToggleFeature = showCreditQuickToggleFeature,
+                                directCategoryPopupEnabled = directCategoryPopupEnabled,
+                                categoryGridModeEnabled = categoryGridModeEnabled,
+                                extraNoteEnabled = extraNoteEnabled,
+                                newCategoryTagEnabled = newCategoryTagEnabled,
+                            )
+                        }
+
+                    val budgetPeriodStateForLayout =
+                        remember(
+                            showBudgetPeriodSheet,
+                            forceBudgetPeriodSheetSetup,
+                            selectedViewPeriod,
+                            actions,
+                            showLeftoverChoice,
+                        ) {
+                            MainScreenBudgetPeriodState(
+                                showBudgetPeriodSheet = showBudgetPeriodSheet,
+                                forceBudgetPeriodSheetSetup = forceBudgetPeriodSheetSetup,
+                                selectedViewPeriod = selectedViewPeriod,
+                                onPeriodSelected = actions.onPeriodSelected,
+                                showLeftoverChoice = showLeftoverChoice,
+                                onLeftoverChoiceVisible = { leftoverChoiceOpen = it },
+                            )
+                        }
+
+                    // Expanded (>= 840dp): two-pane tablet layout
+                    TabletLayout(
+                        budgetUiState = budgetUiState,
+                        actions = actionsForLayout,
+                        featureFlags = featureFlagsForLayout,
+                        budgetPeriodState = budgetPeriodStateForLayout,
+                        contentHeight = contentHeight,
+                        contentWidth = contentWidth,
+                        localDensity = localDensity,
+                        windowInsets = windowInsets,
+                        showCategoryGrid = showCategoryGrid,
+                        onShowCategoryGrid = { showCategoryGrid = true },
+                        onHideCategoryGrid = { showCategoryGrid = false },
+                        openWalletOnStart = openWalletOnStart,
+                        quickLogSwipeModifier = quickLogSwipeModifier,
+                        queueDeleteWithUndo = ::queueDeleteWithUndo,
+                        cancelPendingDelete = ::cancelPendingDelete,
+                        showInfoSnackbar = ::showInfoSnackbar,
+                        snackbarHostState = snackbarHostState,
+                        historyTutorialState = historyTutorialState,
+                        onHistoryTutorialVisibilityChanged = { historyTutorialVisible = it },
+                        tutorialBoxState = tutorialBoxState,
+                    )
+                }
+
+                if (windowSizeClass == WindowWidthSizeClass.Expanded) {
+                    ReceiptCameraHost(
+                        scanner = actions.receiptScanner,
+                        budgetUiState = budgetUiState,
+                        selectedViewPeriod = selectedViewPeriod,
+                        startHeightPx = 0f,
+                    )
+                }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 20.dp)
+                            .navigationBarsPadding(),
+                ) { snackbarData ->
+                    Snackbar(
+                        snackbarData = snackbarData,
+                        actionColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ReceiptCameraHost(
+    scanner: ReceiptScannerState?,
+    budgetUiState: BudgetUiState,
+    selectedViewPeriod: BudgetPeriod?,
+    startHeightPx: Float,
+) {
+    if (scanner == null) return
+    ReceiptCameraSheet(
+        visible = scanner.isOpen,
+        state = scanner.camera,
+        startHeightPx = startHeightPx,
+        budgetState = budgetUiState.budgetState,
+        viewPeriod = selectedViewPeriod ?: BudgetPeriod.DAILY,
+        splitMode = budgetUiState.budgetSettings?.splitMode ?: BudgetSplitMode.DYNAMIC,
+        currencyCode = budgetUiState.budgetSettings?.currencyCode ?: "USD",
+        onClose = scanner.close,
+        onCapture = scanner.capture,
+        onPickImage = scanner.pickImage,
+        onSwitchCamera = scanner.switchCamera,
+        onToggleTorch = scanner.toggleTorch,
+        preview = scanner.preview,
+        modifier = Modifier.zIndex(2f),
+    )
 }
 
 @Composable
@@ -440,8 +594,13 @@ private fun MainNavigationRail(
             modifier = analyticsItemModifier,
             selected = false,
             onClick = onNavigateToAnalytics,
-            icon = { Icon(Icons.Rounded.BarChart, contentDescription = "Analytics") },
-            label = { Text("Analytics") },
+            icon = {
+                Icon(
+                    Icons.Rounded.BarChart,
+                    contentDescription = stringResource(R.string.analytics_title)
+                )
+            },
+            label = { Text(stringResource(R.string.analytics_title)) },
         )
         NavigationRailItem(
             modifier = itemModifier,
@@ -452,10 +611,13 @@ private fun MainNavigationRail(
                 BadgedBox(
                     badge = { if (isCensored) Badge() },
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                    Icon(
+                        Icons.Rounded.Settings,
+                        contentDescription = stringResource(R.string.settings_title)
+                    )
                 }
             },
-            label = { Text("Settings") },
+            label = { Text(text = stringResource(R.string.settings_title)) },
         )
         Spacer(Modifier.weight(1f))
     }
@@ -482,12 +644,15 @@ private fun PhoneLayout(
     cancelPendingDelete: () -> Unit,
     showInfoSnackbar: (String) -> Unit,
     snackbarHostState: SnackbarHostState,
+    historyTutorialState: TutorialBoxState,
+    onHistoryTutorialVisibilityChanged: (Boolean) -> Unit,
     tutorialBoxState: TutorialBoxState? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    var isCategoryEditorFocused by remember { mutableStateOf(false) }
     val navigationBarOffset = windowInsets.calculateBottomPadding()
     val navBarHeightPx = with(localDensity) { navigationBarOffset.toPx() }
 
@@ -497,7 +662,7 @@ private fun PhoneLayout(
         configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat() > 0.8f
 
     var isNumpadExpandedManually by remember { mutableStateOf<Boolean?>(null) }
-    val isNumpadCollapsed =
+    val isNumpadCollapsed = !budgetPeriodState.showLeftoverChoice &&
         isNumpadExpandedManually?.let { !it } ?: (hasHardKeyboard && isSquareScreen)
 
     val heightFactor = if (isSquareScreen) 0.35f else 0.45f
@@ -520,19 +685,17 @@ private fun PhoneLayout(
     val systemKeyboardHeight = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val systemKeyboardHeightPx = with(localDensity) { systemKeyboardHeight.toPx() }
 
-    val isShowSystemKeyboard = systemKeyboardHeightPx > 0f
-    var keepImeLayout by remember { mutableStateOf(false) }
     var lastImeHeightPx by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(systemKeyboardHeightPx) {
         if (systemKeyboardHeightPx > 0f) {
-            lastImeHeightPx = maxOf(lastImeHeightPx, systemKeyboardHeightPx)
-            keepImeLayout = true
+            delay(ImeSettleDelay)
+            lastImeHeightPx = systemKeyboardHeightPx
         } else {
-            delay(140.milliseconds)
-            keepImeLayout = false
+            delay(ImeHideDelay)
             lastImeHeightPx = 0f
         }
     }
+    val isImeLayoutCommitted = lastImeHeightPx > 0f
 
     val effectiveProgress =
         if (budgetUiState.isCalculation) 1f - localDragProgress else localDragProgress
@@ -540,7 +703,7 @@ private fun PhoneLayout(
     val internalKeyboardTarget =
         defaultInternalKeyboardHeight + (calcModeKeyboardHeight - defaultInternalKeyboardHeight) * effectiveProgress
 
-    val currentKeyboardHeight = if (isShowSystemKeyboard || keepImeLayout) {
+    val currentKeyboardHeight = if (isImeLayoutCommitted) {
         lastImeHeightPx
     } else {
         internalKeyboardTarget
@@ -549,15 +712,19 @@ private fun PhoneLayout(
     val editorHeight by remember(
         contentHeight,
         currentKeyboardHeight,
-        isShowSystemKeyboard,
-        keepImeLayout,
+        isImeLayoutCommitted,
         navBarHeightPx,
         budgetUiState.isCalculation,
         localDragProgress,
     ) {
         derivedStateOf {
-            val additionalOffset =
-                with(localDensity) { if (isShowSystemKeyboard || keepImeLayout) 18.dp.toPx() else 18.dp.toPx() }
+            val additionalOffset = with(localDensity) {
+                if (isImeLayoutCommitted) {
+                    (EditorBottomInset + ImeExtraGap).toPx()
+                } else {
+                    EditorBottomInset.toPx()
+                }
+            }
             contentHeight
                 .minus(
                     currentKeyboardHeight.plus(navBarHeightPx).plus(additionalOffset)
@@ -594,6 +761,9 @@ private fun PhoneLayout(
             .focusRequester(focusRequester)
             .focusable()
             .onKeyEvent { keyEvent ->
+                if (isCategoryEditorFocused) {
+                    return@onKeyEvent false
+                }
                 if (keyEvent.type == KeyEventType.KeyUp) {
                     when (keyEvent.key) {
                         Key.Zero, Key.NumPad0 -> {
@@ -792,21 +962,20 @@ private fun PhoneLayout(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             colors =
                 CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ),
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .animatedHeightPx {
-                        keyboardHeightAnimatedState.value + navBarHeightPx + with(localDensity) { 16.dp.toPx() }
+                        keyboardHeightAnimatedState.value + navBarHeightPx
                     }
                     .zIndex(if (isSheetExpanding) 0f else 1f),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 16.dp)
                     .pointerInput(isNumpadCollapsed) {
                         detectVerticalDragGestures { change, dragAmount ->
                             if (dragAmount < -20f && isNumpadCollapsed) {
@@ -839,7 +1008,7 @@ private fun PhoneLayout(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ExpandLess,
-                            contentDescription = "Expand Numpad",
+                            contentDescription = stringResource(R.string.expand_numpad),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier.size(24.dp)
                         )
@@ -850,6 +1019,7 @@ private fun PhoneLayout(
                         showCategoryGrid = showCategoryGrid,
                         actions = actions,
                         featureFlags = featureFlags,
+                        budgetPeriodState = budgetPeriodState,
                         effectiveProgress = effectiveProgress,
                         onDragProgressChanged = { progress -> localDragProgress = progress },
                         hasHardKeyboard = hasHardKeyboard,
@@ -904,7 +1074,7 @@ private fun PhoneLayout(
                                     .coerceAtMost(0f)
                             val computed =
                                 topSheetState.offset.value.coerceIn(halfExpanedOffsetPxLocal, 0f) +
-                                    contentHeight - navBarHeightPx - statusOffsetPx
+                                        contentHeight - navBarHeightPx - statusOffsetPx
                             minOf(computed, editorHeightAnimatedState.value)
                         }
                     },
@@ -912,6 +1082,7 @@ private fun PhoneLayout(
                     onNavigateToAnalytics = actions.onNavigateToAnalytics,
                     openWalletOnStart = openWalletOnStart,
                     tutorialBoxState = tutorialBoxState,
+                    onCategoryEditingChanged = { isCategoryEditorFocused = it },
                     onFocus = {
                         focusRequester.requestFocus()
                         if (budgetUiState.numpadInput.isNotEmpty() && budgetUiState.animState != AnimState.EDITING) {
@@ -985,9 +1156,18 @@ private fun PhoneLayout(
                         onQueueDeleteWithUndo = { tx, msg, _ -> queueDeleteWithUndo(tx, msg) },
                         onCancelPendingDelete = { cancelPendingDelete() },
                         onShowInfoSnackbar = { msg -> showInfoSnackbar(msg) },
+                        tutorialBoxState = historyTutorialState,
+                        onTutorialVisibilityChanged = onHistoryTutorialVisibilityChanged,
                     )
                 }
             },
+        )
+
+        ReceiptCameraHost(
+            scanner = actions.receiptScanner,
+            budgetUiState = budgetUiState,
+            selectedViewPeriod = budgetPeriodState.selectedViewPeriod,
+            startHeightPx = editorHeightAnimatedState.value,
         )
 
         LaunchedEffect(budgetUiState.isCalculation) {
@@ -1019,6 +1199,8 @@ private fun TabletLayout(
     cancelPendingDelete: () -> Unit,
     showInfoSnackbar: (String) -> Unit,
     snackbarHostState: SnackbarHostState,
+    historyTutorialState: TutorialBoxState,
+    onHistoryTutorialVisibilityChanged: (Boolean) -> Unit,
     tutorialBoxState: TutorialBoxState? = null,
 ) {
     val configuration = LocalConfiguration.current
@@ -1033,7 +1215,8 @@ private fun TabletLayout(
             .coerceAtMost(contentHeight / 2.5f)
     val rowHeightPx = defaultInternalKeyboardHeightBase / 4
     val defaultInternalKeyboardHeight = rowHeightPx * 4
-    val calcModeKeyboardHeight = if (hasHardKeyboard) defaultInternalKeyboardHeight else rowHeightPx * 5
+    val calcModeKeyboardHeight =
+        if (hasHardKeyboard) defaultInternalKeyboardHeight else rowHeightPx * 5
 
     var localDragProgress by remember { mutableFloatStateOf(0f) }
 
@@ -1088,6 +1271,8 @@ private fun TabletLayout(
                 onQueueDeleteWithUndo = { tx, msg, _ -> queueDeleteWithUndo(tx, msg) },
                 onCancelPendingDelete = { cancelPendingDelete() },
                 onShowInfoSnackbar = { msg -> showInfoSnackbar(msg) },
+                tutorialBoxState = historyTutorialState,
+                onTutorialVisibilityChanged = onHistoryTutorialVisibilityChanged,
             )
         }
 
@@ -1140,7 +1325,7 @@ private fun TabletLayout(
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 colors =
                     CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                     ),
                 modifier =
@@ -1159,6 +1344,7 @@ private fun TabletLayout(
                         showCategoryGrid = showCategoryGrid,
                         actions = actions,
                         featureFlags = featureFlags,
+                        budgetPeriodState = budgetPeriodState,
                         effectiveProgress = effectiveProgress,
                         onDragProgressChanged = { progress -> localDragProgress = progress },
                         hasHardKeyboard = hasHardKeyboard,
@@ -1176,6 +1362,7 @@ private fun MainScreenNumpadSection(
     showCategoryGrid: Boolean,
     actions: MainScreenActions,
     featureFlags: MainScreenFeatureFlags,
+    budgetPeriodState: MainScreenBudgetPeriodState,
     effectiveProgress: Float,
     onDragProgressChanged: (Float) -> Unit,
     hasHardKeyboard: Boolean = false,
@@ -1204,13 +1391,52 @@ private fun MainScreenNumpadSection(
                     tags = budgetUiState.tags,
                     selectedCategory = budgetUiState.currentComment,
                     onCategorySelected = { category ->
+                        val comment = pickCategory(
+                            comment = budgetUiState.currentComment,
+                            tag = category,
+                            input = budgetUiState.numpadInput,
+                        )
                         actions.onProcessIntent(
                             MainScreenUiIntent.ProcessBudgetEditorIntent(
-                                BudgetEditorIntent.CommentUpdated(category),
+                                BudgetEditorIntent.CommentUpdated(comment),
                             ),
                         )
                     },
                     applyWindowInsets = false,
+                    limits = CategoryLimitsUi(
+                        statuses = budgetUiState.categoryLimits,
+                        pendingAmount = budgetUiState.numpadInput.toBigDecimalOrNull(),
+                        currencyCode = budgetUiState.budgetSettings?.currencyCode ?: "USD",
+                        onSetLimit = { name, amount, unit ->
+                            actions.onProcessIntent(
+                                MainScreenUiIntent.ProcessBudgetEditorIntent(
+                                    BudgetEditorIntent.SetCategoryLimit(name, amount, unit),
+                                ),
+                            )
+                        },
+                    ),
+                )
+            }
+        } else {
+            null
+        }
+    val budgetState = budgetUiState.budgetState
+    val choosingLeftover = budgetPeriodState.showLeftoverChoice && budgetState != null
+    var leftoverChoice by remember(choosingLeftover) {
+        mutableStateOf(budgetUiState.lastLeftoverChoice ?: LeftoverChoice.SPREAD)
+    }
+    val closeLeftoverChoice = { budgetPeriodState.onLeftoverChoiceVisible(false) }
+    val leftoverChoiceContent: (@Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit)? =
+        if (choosingLeftover && budgetState != null) {
+            {
+                LeftoverChoiceList(
+                    amount = budgetState.pendingLeftover,
+                    remainingToday = budgetState.remainingToday,
+                    dailyBudget = budgetState.dailyBudget,
+                    daysRemaining = budgetState.daysRemaining,
+                    currencyCode = budgetUiState.budgetSettings?.currencyCode ?: "USD",
+                    selected = leftoverChoice,
+                    onSelect = { leftoverChoice = it },
                 )
             }
         } else {
@@ -1224,10 +1450,13 @@ private fun MainScreenNumpadSection(
                     Modifier.markForTutorial(state, index = 0)
                 } ?: Modifier,
             ),
-        editorState = editorState,
-        hasHardKeyboard = hasHardKeyboard,
+        editorState = if (choosingLeftover) editorState.copy(mode = NumpadEditMode.ADD) else editorState,
+        hasHardKeyboard = hasHardKeyboard && !choosingLeftover,
         numberHintAnchorModifier = Modifier,
         applyHintAnchorModifier = Modifier,
+        showThousandsShortcut = remember(budgetUiState.budgetSettings?.currencyCode) {
+            SupportedCurrency.findByCode(budgetUiState.budgetSettings?.currencyCode ?: "USD")?.shouldShowThousandsShortcut == true
+        },
         onNumberInput = { digit ->
             actions.onProcessIntent(
                 MainScreenUiIntent.ProcessBudgetNumpadIntent(
@@ -1243,19 +1472,35 @@ private fun MainScreenNumpadSection(
                 ),
             )
         },
-        onBackspace = {
+        onThousandsInput = {
             actions.onProcessIntent(
                 MainScreenUiIntent.ProcessBudgetNumpadIntent(
-                    BudgetNumpadIntent.BackspaceTapped,
+                    BudgetNumpadIntent.NumberTapped("000"),
                 ),
             )
+            actions.onAdvanceTutorial(FirstLaunchTutorialStage.TAP_ANY_NUMBER)
+        },
+        onBackspace = {
+            if (choosingLeftover) {
+                closeLeftoverChoice()
+            } else {
+                actions.onProcessIntent(
+                    MainScreenUiIntent.ProcessBudgetNumpadIntent(
+                        BudgetNumpadIntent.BackspaceTapped,
+                    ),
+                )
+            }
         },
         onBackspaceLongPress = {
-            actions.onProcessIntent(
-                MainScreenUiIntent.ProcessBudgetNumpadIntent(
-                    BudgetNumpadIntent.ResetInputTapped,
-                ),
-            )
+            if (choosingLeftover) {
+                closeLeftoverChoice()
+            } else {
+                actions.onProcessIntent(
+                    MainScreenUiIntent.ProcessBudgetNumpadIntent(
+                        BudgetNumpadIntent.ResetInputTapped,
+                    ),
+                )
+            }
         },
         onOperatorInput = { op ->
             actions.onProcessIntent(
@@ -1272,17 +1517,26 @@ private fun MainScreenNumpadSection(
             )
         },
         onApply = {
-            Log.d("MainScreen", "Numpad check/save button pressed")
-            actions.onProcessIntent(
-                MainScreenUiIntent.ProcessBudgetNumpadIntent(
-                    BudgetNumpadIntent.ApplyTapped,
-                ),
-            )
-            actions.onAdvanceTutorial(FirstLaunchTutorialStage.TAP_DONE_SAVE)
+            if (choosingLeftover) {
+                actions.onLeftoverChoice(leftoverChoice)
+                closeLeftoverChoice()
+            } else {
+                Log.d("MainScreen", "Numpad check/save button pressed")
+                val savesNewExpense = budgetUiState.editMode == EditorEditMode.ADD && budgetUiState.isNumpadValid
+                actions.onProcessIntent(
+                    MainScreenUiIntent.ProcessBudgetNumpadIntent(
+                        BudgetNumpadIntent.ApplyTapped,
+                    ),
+                )
+                if (savesNewExpense && actions.receiptScanner != null) {
+                    actions.onProcessIntent(MainScreenUiIntent.ExpenseApplied)
+                }
+                actions.onAdvanceTutorial(FirstLaunchTutorialStage.TAP_DONE_SAVE)
+            }
         },
         onDragProgressChanged = onDragProgressChanged,
         dragProgress = effectiveProgress,
-        isCalculation = budgetUiState.isCalculation,
+        isCalculation = budgetUiState.isCalculation && !choosingLeftover,
         onCalculationModeChanged = { enabled ->
             actions.onProcessIntent(
                 MainScreenUiIntent.ProcessBudgetNumpadIntent(
@@ -1291,6 +1545,7 @@ private fun MainScreenNumpadSection(
             )
         },
         onShowSnackbar = actions.onShowSnackbar,
+        onApplyLongPress = if (choosingLeftover) null else actions.receiptScanner?.launch,
         onTestNotifications = {
             actions.onProcessIntent(
                 MainScreenUiIntent.ProcessBudgetNumpadIntent(
@@ -1299,8 +1554,13 @@ private fun MainScreenNumpadSection(
             )
         },
         enableCalculationMode = true,
-        enableCalcModeSwipe = !showCategoryGrid,
-        leftContent = categoryGridContent,
+        enableCalcModeSwipe = !showCategoryGrid && !choosingLeftover,
+        leftContent = leftoverChoiceContent ?: categoryGridContent,
+        backspaceIcon = if (choosingLeftover) {
+            Icons.AutoMirrored.Rounded.ArrowBack
+        } else {
+            Icons.AutoMirrored.Rounded.Backspace
+        },
         tutorialBoxState = tutorialBoxState,
     )
 }
@@ -1323,6 +1583,7 @@ private fun MainScreenEditorSection(
     showSettingsButton: Boolean = true,
     onFocus: () -> Unit = {},
     onApply: () -> Unit = {},
+    onCategoryEditingChanged: (Boolean) -> Unit = {},
 ) {
     Editor(
         uiState = budgetUiState,
@@ -1332,6 +1593,9 @@ private fun MainScreenEditorSection(
         onOpenHistory = {},
         onOpenSettings = onNavigateToSettings,
         onOpenAnalytics = onNavigateToAnalytics,
+        onUnresolvedSurplusBannerClick = actions.onUnresolvedSurplusBannerClick,
+        onPendingLeftoverClick = { budgetPeriodState.onLeftoverChoiceVisible(true) },
+        leftoverChoiceOpen = budgetPeriodState.showLeftoverChoice,
         onOpenWallet = {
             val noBudget =
                 budgetUiState.budgetSettings == null || budgetUiState.budgetSettings.endDate == null
@@ -1354,15 +1618,30 @@ private fun MainScreenEditorSection(
         onHideBudgetPeriodSheet = {
             actions.onProcessIntent(MainScreenUiIntent.HideBudgetPeriodSheet)
         },
+        onFinishBudgetEarly = {
+            actions.onProcessIntent(
+                MainScreenUiIntent.ProcessBudgetEditorIntent(
+                    BudgetEditorIntent.FinishBudgetEarly,
+                ),
+            )
+        },
         onAnalyticsClickForTutorial = {
             actions.onAdvanceTutorial(FirstLaunchTutorialStage.TAP_ANALYTICS)
         },
         onFocus = onFocus,
+        onCategoryEditingChanged = onCategoryEditingChanged,
         onCommentClick = {},
         onCommentUpdate = { comment ->
             actions.onProcessIntent(
                 MainScreenUiIntent.ProcessBudgetEditorIntent(
                     BudgetEditorIntent.CommentUpdated(comment),
+                ),
+            )
+        },
+        onNoteUpdate = { note ->
+            actions.onProcessIntent(
+                MainScreenUiIntent.ProcessBudgetEditorIntent(
+                    BudgetEditorIntent.NoteUpdated(note),
                 ),
             )
         },
@@ -1373,6 +1652,14 @@ private fun MainScreenEditorSection(
                 ),
             )
         },
+        onSetCategoryLimit = { name, amount, unit ->
+            actions.onProcessIntent(
+                MainScreenUiIntent.ProcessBudgetEditorIntent(
+                    BudgetEditorIntent.SetCategoryLimit(name, amount, unit),
+                ),
+            )
+        },
+        onCreateCategory = actions.onCreateCategory,
         onRecurrentToggle = { enabled ->
             actions.onProcessIntent(
                 MainScreenUiIntent.ProcessBudgetEditorIntent(
@@ -1387,7 +1674,23 @@ private fun MainScreenEditorSection(
                 ),
             )
         },
+        onSetAsideToggle = { enabled ->
+            actions.onProcessIntent(
+                MainScreenUiIntent.ProcessBudgetEditorIntent(
+                    BudgetEditorIntent.SetSetAsideEnabled(enabled),
+                ),
+            )
+        },
+        onPocketSelected = { pocketId ->
+            actions.onProcessIntent(
+                MainScreenUiIntent.ProcessBudgetEditorIntent(
+                    BudgetEditorIntent.PocketSelected(pocketId),
+                ),
+            )
+        },
         showCreditQuickToggleFeature = featureFlags.showCreditQuickToggleFeature,
+        extraNoteEnabled = featureFlags.extraNoteEnabled,
+        newCategoryTagEnabled = featureFlags.newCategoryTagEnabled,
         directCategoryPopupEnabled = featureFlags.directCategoryPopupEnabled,
         categoryGridModeEnabled = featureFlags.categoryGridModeEnabled,
         isCategoryGridVisible = showCategoryGrid,
@@ -1506,3 +1809,10 @@ private fun MainScreenPreview() {
         }
     }
 }
+
+private val HistoryTutorialOrder: List<Int> = listOf(0, 1, 2, 3)
+
+private val EditorBottomInset = 8.dp
+private val ImeExtraGap = 8.dp
+private val ImeSettleDelay = 80.milliseconds
+private val ImeHideDelay = 140.milliseconds

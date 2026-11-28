@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -33,8 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -51,6 +54,7 @@ import com.serranoie.app.minus.presentation.ui.theme.colorButton
 import com.serranoie.app.minus.presentation.ui.theme.colorOnButton
 import com.serranoie.app.minus.presentation.ui.theme.displaySmallCondensed
 import com.serranoie.app.minus.presentation.ui.theme.roundness
+import com.serranoie.app.minus.presentation.ui.theme.safeVariableWidth
 
 enum class NumpadButtonType { DEFAULT, PRIMARY, SECONDARY, TERTIARY, DELETE, OPERATOR }
 
@@ -61,9 +65,12 @@ fun NumpadButton(
     text: String? = null,
     icon: ImageVector? = null,
     onClick: () -> Unit = {},
-    onLongClick: () -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    animateTextSize: Boolean = true,
+    content: (@Composable (contentColor: Color, textStyle: TextStyle) -> Unit)? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val baseTextStyle =
         MaterialTheme.typography.displaySmallCondensed.copy(fontWeight = FontWeight.W600)
@@ -102,6 +109,22 @@ fun NumpadButton(
         NumpadButtonType.OPERATOR -> MaterialTheme.colorScheme.secondary
     }
 
+    val clickableModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = ripple(),
+            onClick = onClick,
+            onLongClick = onLongClick,
+            onLongClickLabel = onLongClickLabel,
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = ripple(),
+            onClick = onClick,
+        )
+    }
+
     Surface(
         tonalElevation = 10.dp, modifier = modifier
             .fillMaxSize()
@@ -111,19 +134,27 @@ fun NumpadButton(
             modifier = Modifier
                 .background(color = color)
                 .fillMaxSize()
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(),
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                ), contentAlignment = Alignment.Center
+                .then(clickableModifier),
+            contentAlignment = Alignment.Center
         ) {
+            if (content != null) {
+                content(
+                    contentColor,
+                    baseTextStyle.interpolateToEmphasized(
+                        emphasizedStyle = emphasizedTextStyle,
+                        progress = pressProgress,
+                        animateSize = animateTextSize
+                    )
+                )
+            }
             if (text != null) {
                 Text(
                     text = text,
                     color = contentColor,
                     style = baseTextStyle.interpolateToEmphasized(
-                        emphasizedStyle = emphasizedTextStyle, progress = pressProgress
+                        emphasizedStyle = emphasizedTextStyle,
+                        progress = pressProgress,
+                        animateSize = animateTextSize
                     ),
                     maxLines = 1,
                 )
@@ -133,7 +164,7 @@ fun NumpadButton(
                     imageVector = icon,
                     tint = contentColor,
                     modifier = Modifier.size(32.dp),
-                    contentDescription = "Editor action",
+                    contentDescription = stringResource(R.string.numpad_action),
                 )
             }
         }
@@ -143,17 +174,14 @@ fun NumpadButton(
 @OptIn(ExperimentalTextApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TextStyle.interpolateToEmphasized(
-    emphasizedStyle: TextStyle, progress: Float
+    emphasizedStyle: TextStyle, progress: Float, animateSize: Boolean = true
 ): TextStyle {
-    val clampedProgress = progress.coerceIn(0f, 1f)
+    val clampedProgress = if (animateSize) progress.coerceIn(0f, 1f) else 0f
     val animatedWeight = lerp(400f, 600f, clampedProgress)
     val animatedWidth = lerp(100f, 125f, clampedProgress)
     val animatedFontSize = lerp(fontSize.value, emphasizedStyle.fontSize.value, clampedProgress).sp
-    val animatedLineHeight =
-        lerp(lineHeight.value, emphasizedStyle.lineHeight.value, clampedProgress).sp
-    val animatedLetterSpacing = lerp(
-        letterSpacing.value, emphasizedStyle.letterSpacing.value, clampedProgress
-    ).sp
+    val animatedLineHeight = lerp(lineHeight.value, emphasizedStyle.lineHeight.value, clampedProgress).sp
+    val animatedLetterSpacing = lerp(letterSpacing.value, emphasizedStyle.letterSpacing.value, clampedProgress).sp
 
     val isRounded = LocalContext.current.isRoundedFontEnabled
     val animatedFontFamily = remember(animatedWeight, animatedWidth, isRounded) {
@@ -162,7 +190,7 @@ private fun TextStyle.interpolateToEmphasized(
                 resId = R.font.google_sans_flex,
                 variationSettings = FontVariation.Settings(
                     FontVariation.weight(animatedWeight.toInt()),
-                    FontVariation.width(animatedWidth),
+                    FontVariation.width(safeVariableWidth(animatedWidth)),
                     roundness(if (isRounded) 100f else 0f)
                 )
             )

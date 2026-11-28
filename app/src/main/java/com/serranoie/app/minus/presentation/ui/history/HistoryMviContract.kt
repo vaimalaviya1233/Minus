@@ -2,6 +2,7 @@ package com.serranoie.app.minus.presentation.ui.history
 
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetState
+import com.serranoie.app.minus.domain.model.Category
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.presentation.ui.theme.component.expense.UpcomingRecurrentItem
 import java.math.BigDecimal
@@ -21,10 +22,32 @@ sealed interface HistoryUiIntent {
     data class DeleteTransaction(val transaction: Transaction) : HistoryUiIntent
     data class SaveEditedTransaction(val transaction: Transaction) : HistoryUiIntent
     data class ConfirmDeleteRecurrent(val transaction: Transaction) : HistoryUiIntent
+    data class MarkTransactionAsPaid(val transaction: Transaction) : HistoryUiIntent
 
     data class SetLockSwipeable(val locked: Boolean) : HistoryUiIntent
 
     data class UpdateCreditCutoffDay(val day: Int) : HistoryUiIntent
+
+    data class SetSearchQuery(val query: String) : HistoryUiIntent
+    data class SetSearchFilter(val filter: HistorySearchFilter) : HistoryUiIntent
+    data object ClearSearch : HistoryUiIntent
+}
+
+enum class HistoryTransactionKind { ALL, EXPENSE, INCOME }
+
+data class HistorySearchFilter(
+    val searchDescriptions: Boolean = true,
+    val searchCategoryNames: Boolean = true,
+    val categoryIds: Set<Long> = emptySet(),
+    val kind: HistoryTransactionKind = HistoryTransactionKind.ALL,
+    val minAmount: BigDecimal? = null,
+    val maxAmount: BigDecimal? = null,
+    val startDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
+    val recurringOnly: Boolean = false,
+    val creditOnly: Boolean = false,
+) {
+    val isActive: Boolean get() = this != HistorySearchFilter()
 }
 
 sealed interface HistoryUiEffect {
@@ -38,7 +61,10 @@ data class HistoryUiState(
     val currentPeriodStartedAtMillis: Long = 0L,
 
     val isCreditQuickToggleEnabled: Boolean = false,
+    val isExtraNoteEnabled: Boolean = false,
     val showPastTransactionsSetting: Boolean = true,
+
+    val showTutorial: Boolean = false,
 
     val tags: List<String> = emptyList(),
 
@@ -56,7 +82,13 @@ data class HistoryUiState(
     val showOutOfPeriodSubscriptions: Boolean = false,
     val showUpcomingRecurrentInPeriod: Boolean = true,
     val lockSwipeable: Boolean = true,
-    val recurrentPaymentsViewMode: RecurrentPaymentsViewMode = RecurrentPaymentsViewMode.VERTICAL_LIST,
+    val searchQuery: String = "",
+    val searchResultCount: Int = 0,
+    val searchResultTotal: BigDecimal = BigDecimal.ZERO,
+    val searchFilter: HistorySearchFilter = HistorySearchFilter(),
+    val searchFilterCategories: List<Category> = emptyList(),
+    val isSearchPending: Boolean = false,
+    val listRevealKey: Int = 0,
 
     val displayTransactions: List<Transaction> = emptyList(),
     val groupedCurrentTransactions: Map<LocalDate?, List<Transaction>> = emptyMap(),

@@ -9,13 +9,16 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.serranoie.app.minus.data.csv.CsvImportPreview
 import com.serranoie.app.minus.data.csv.CsvImportWorker
 import com.serranoie.app.minus.data.csv.MinusCsvService
+import com.serranoie.app.minus.presentation.util.ErrorLogRecorder
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,7 +31,8 @@ import javax.inject.Singleton
 @Singleton
 class CsvTransferManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val csvService: MinusCsvService
+    private val csvService: MinusCsvService,
+    private val errorLogRecorder: ErrorLogRecorder,
 ) {
 
     suspend fun exportAndShareCsv() = withContext(Dispatchers.IO) {
@@ -77,6 +81,7 @@ class CsvTransferManager @Inject constructor(
                 )
             } catch (e: Exception) {
                 logcat { "Failed to export CSV: ${e.asLog()}" }
+                errorLogRecorder.record("CsvTransferManager.exportAndShareCsv", e)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, "Failed to export CSV", Toast.LENGTH_SHORT).show()
                 }
@@ -104,8 +109,15 @@ class CsvTransferManager @Inject constructor(
             }
         } catch (e: Exception) {
             logcat { "Failed to save CSV to Downloads: ${e.asLog()}" }
+            errorLogRecorder.record("CsvTransferManager.saveCsvToDownloads", e)
         }
         null
+    }
+
+    suspend fun previewImport(uriString: String): CsvImportPreview = withContext(Dispatchers.IO) {
+        val stream = context.contentResolver.openInputStream(uriString.toUri())
+            ?: error("Unable to open CSV stream")
+        stream.use { csvService.previewImport(it) }
     }
 
     fun enqueueImport(uriString: String) {

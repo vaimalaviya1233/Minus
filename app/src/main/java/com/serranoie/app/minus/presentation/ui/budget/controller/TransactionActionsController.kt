@@ -1,5 +1,7 @@
 package com.serranoie.app.minus.presentation.ui.budget.controller
 
+import android.content.Context
+import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.Transaction
@@ -7,12 +9,17 @@ import com.serranoie.app.minus.presentation.ui.budget.ApplyTransactionResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import logcat.logcat
 import java.math.BigDecimal
 import java.time.LocalDate
 
 class TransactionActionsController(
     private val handler: TransactionHandler,
+    private val context: Context,
 ) {
+    companion object {
+        private const val TAG = "TransactionActionsController"
+    }
 
     private val _categories = MutableStateFlow<List<String>>(emptyList())
     val categories: StateFlow<List<String>> = _categories.asStateFlow()
@@ -39,6 +46,7 @@ class TransactionActionsController(
         isRecurrentEnabled: Boolean,
         isCreditEnabled: Boolean,
         comment: String,
+        note: String = "",
         budgetSettings: BudgetSettings?,
         resolveActivePeriodId: suspend () -> Long,
     ): List<TransactionAction> {
@@ -48,11 +56,21 @@ class TransactionActionsController(
             isRecurrentEnabled = isRecurrentEnabled,
             isCreditEnabled = isCreditEnabled,
             comment = comment,
+            note = note,
             budgetSettings = budgetSettings,
             resolveActivePeriodId = resolveActivePeriodId,
         )
         return when (result) {
             is ApplyTransactionResult.InvalidInput -> emptyList()
+            is ApplyTransactionResult.SplitMismatch -> listOf(
+                TransactionAction.ShowMessage(
+                    context.getString(R.string.split_expense_mismatch, result.amounts, result.categories),
+                ),
+            )
+
+            ApplyTransactionResult.SplitWithRecurrent -> listOf(
+                TransactionAction.ShowMessage(context.getString(R.string.split_expense_not_recurring)),
+            )
             is ApplyTransactionResult.ShowRecurrentDialog -> listOf(
                 TransactionAction.OpenRecurrentDialog(
                     normalizedInput = result.normalizedInput,
@@ -65,14 +83,32 @@ class TransactionActionsController(
                 TransactionAction.ClearInput,
                 TransactionAction.ClearEditorFlags,
                 TransactionAction.TransactionQueuedForNextPeriod,
-                TransactionAction.ShowMessage("Gasto en cola para el proximo periodo"),
+                TransactionAction.ShowMessage(context.getString(R.string.expense_queued_for_next_period)),
             )
 
-            is ApplyTransactionResult.Added -> listOf(
-                TransactionAction.ClearInput,
-                TransactionAction.ClearEditorFlags,
-                TransactionAction.TransactionAdded,
-            )
+            is ApplyTransactionResult.Added -> buildList {
+                add(TransactionAction.ClearInput)
+                add(TransactionAction.ClearEditorFlags)
+                add(TransactionAction.TransactionAdded)
+                if (result.splitCount > 1) {
+                    add(
+                        TransactionAction.ShowMessage(
+                            context.resources.getQuantityString(
+                                R.plurals.split_expense_saved,
+                                result.splitCount,
+                                result.splitCount,
+                            ),
+                        ),
+                    )
+                }
+            }
+
+            is ApplyTransactionResult.Failed -> {
+                logcat(TAG) { "Could not save transaction: ${result.cause}" }
+                listOf(
+                    TransactionAction.ShowMessage(context.getString(R.string.history_snackbar_save_transaction_failed)),
+                )
+            }
         }
     }
 
@@ -121,8 +157,12 @@ class TransactionActionsController(
         }
     }
 
-    suspend fun edit(transaction: Transaction) {
-        handler.edit(transaction)
+    suspend fun edit(transaction: Transaction): Result<Unit> {
+        val result = handler.edit(transaction)
+        if (result.isFailure) {
+            logcat(TAG) { "Failed to edit transaction id=${transaction.id}: ${result.exceptionOrNull()}" }
+        }
+        return result
     }
 }
 
@@ -133,6 +173,7 @@ interface TransactionHandler {
         isRecurrentEnabled: Boolean,
         isCreditEnabled: Boolean,
         comment: String,
+        note: String = "",
         budgetSettings: BudgetSettings?,
         resolveActivePeriodId: suspend () -> Long,
     ): ApplyTransactionResult
@@ -148,7 +189,7 @@ interface TransactionHandler {
         fallbackComment: String,
     ): Boolean
 
-    suspend fun delete(transaction: Transaction): kotlin.Result<Unit>
-    suspend fun restore(transaction: Transaction): kotlin.Result<Unit>
-    suspend fun edit(transaction: Transaction)
+    suspend fun delete(transaction: Transaction): Result<Unit>
+    suspend fun restore(transaction: Transaction): Result<Unit>
+    suspend fun edit(transaction: Transaction): Result<Unit>
 }

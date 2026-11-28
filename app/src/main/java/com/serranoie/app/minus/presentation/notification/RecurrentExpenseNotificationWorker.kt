@@ -5,11 +5,13 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.serranoie.app.minus.data.repository.BudgetRepository
 import com.serranoie.app.minus.data.repository.SettingsRepository
+import com.serranoie.app.minus.domain.calculator.RecurringExpenseCalculator
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.CreditCard
-import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.domain.model.calculatePaymentDueDate
+import com.serranoie.app.minus.domain.model.lastCutoffDate
+import com.serranoie.app.minus.presentation.util.font.format.localizedFormatter
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -18,7 +20,6 @@ import kotlinx.coroutines.flow.first
 import logcat.asLog
 import logcat.logcat
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
@@ -39,7 +40,11 @@ class RecurrentExpenseNotificationWorker(
         const val WORK_NAME = "recurrent_expense_notification"
         const val KEY_TRANSACTION_ID = "transaction_id"
         const val TAG_RECURRENT_NOTIFICATION = "recurrent_expense_notification_tag"
+        const val KEY_CREDIT_CUTOFF_REMINDER = "credit_cutoff_reminder"
+        const val KEY_UPCOMING_OCCURRENCE_EPOCH_DAY = "upcoming_occurrence_epoch_day"
         private const val LAST_RECURRENT_NOTIFICATION_PREFIX = "last_recurrent_notification_"
+        private const val LAST_UPCOMING_NOTIFICATION_PREFIX = "last_upcoming_notification_"
+        private const val LAST_CREDIT_CUTOFF_REMINDER_KEY = "last_credit_cutoff_reminder"
     }
     
     @EntryPoint
@@ -80,13 +85,27 @@ class RecurrentExpenseNotificationWorker(
                     return Result.success()
                 }
 
-                notifyRecurrentTransactionIfDue(
-                    transaction = transaction,
-                    settings = settings,
-                    today = today,
-                    notificationHelper = notificationHelper,
-                    settingsRepository = settingsRepository,
-                )
+                val upcomingEpochDay = inputData.getLong(KEY_UPCOMING_OCCURRENCE_EPOCH_DAY, Long.MIN_VALUE)
+                if (upcomingEpochDay != Long.MIN_VALUE) {
+                    notifyUpcomingOccurrence(
+                        transaction = transaction,
+                        occurrenceDate = LocalDate.ofEpochDay(upcomingEpochDay),
+                        settings = settings,
+                        today = today,
+                        notificationHelper = notificationHelper,
+                        settingsRepository = settingsRepository,
+                        budgetRepository = budgetRepository,
+                    )
+                } else {
+                    notifyRecurrentTransactionIfDue(
+                        transaction = transaction,
+                        settings = settings,
+                        today = today,
+                        notificationHelper = notificationHelper,
+                        settingsRepository = settingsRepository,
+                        budgetRepository = budgetRepository,
+                    )
+                }
                 notificationScheduler.scheduleRecurrentExpenseNotification(transaction)
                 return Result.success()
             }
@@ -96,9 +115,14 @@ class RecurrentExpenseNotificationWorker(
                 settings = settings,
                 transactions = transactions,
                 today = today,
-                notificationHelper = notificationHelper
+                notificationHelper = notificationHelper,
+                settingsRepository = settingsRepository,
             )
-            logcat { "Legacy recurrent scan completed without sending app-open notifications" }
+            if (inputData.getBoolean(KEY_CREDIT_CUTOFF_REMINDER, false)) {
+                notificationScheduler.scheduleCreditCutoffReminder()
+            } else {
+                logcat { "Legacy recurrent scan completed without sending app-open notifications" }
+            }
             Result.success()
 
         } catch (e: Exception) {
@@ -106,30 +130,28 @@ class RecurrentExpenseNotificationWorker(
             Result.failure()
         }
     }
-    private fun maybeSendCreditCutoffReminder(
+    private suspend fun maybeSendCreditCutoffReminder(
         settings: BudgetSettings,
         transactions: List<Transaction>,
         today: LocalDate,
-        notificationHelper: NotificationHelper
+        notificationHelper: NotificationHelper,
+        settingsRepository: SettingsRepository,
     ) {
         val cutoffDay = settings.creditCardCutoffDay ?: return
         val card = CreditCard(cutoffDay = cutoffDay)
         val dueDate = calculatePaymentDueDate(card, today)
 
         val daysUntilDueDate = ChronoUnit.DAYS.between(today, dueDate)
-        
-        // Notify 3 days before the payment due date
-        if (daysUntilDueDate != 3L) return
+        if (daysUntilDueDate !in 0..NotificationScheduler.CREDIT_CUTOFF_REMINDER_DAYS) {
+            logcat { "Credit cutoff reminder skipped; dueDate=$dueDate is $daysUntilDueDate days away" }
+            return
+        }
+        if (settingsRepository.getString(LAST_CREDIT_CUTOFF_REMINDER_KEY) == dueDate.toString()) {
+            logcat { "Credit cutoff reminder already sent for dueDate=$dueDate" }
+            return
+        }
 
-        // The billing period for this due date ended at the corresponding cutoff date.
-        val currentMonthCutoff = runCatching { today.withDayOfMonth(cutoffDay) }.getOrElse {
-            today.withDayOfMonth(today.lengthOfMonth())
-        }
-        val actualCutoffDate = if (today.isAfter(currentMonthCutoff)) {
-            currentMonthCutoff
-        } else {
-            currentMonthCutoff.minusMonths(1)
-        }
+        val actualCutoffDate = lastCutoffDate(cutoffDay, today)
 
         val creditTotal = transactions
             .filter { tx ->
@@ -143,12 +165,14 @@ class RecurrentExpenseNotificationWorker(
 
         if (creditTotal <= java.math.BigDecimal.ZERO) return
 
-        val formatter = DateTimeFormatter.ofPattern("dd MMM", Locale.getDefault())
+        val formatter = localizedFormatter("dd MMM", Locale.getDefault())
         notificationHelper.showCreditCutoffNotification(
             totalAmount = creditTotal.toPlainString(),
-            dueDateText = dueDate.format(formatter),
+            dueDateText = dueDate.let(formatter),
             currency = settings.currencyCode
         )
+        settingsRepository.setString(LAST_CREDIT_CUTOFF_REMINDER_KEY, dueDate.toString())
+        logcat { "Credit cutoff reminder shown for dueDate=$dueDate total=$creditTotal" }
     }
 
     private suspend fun notifyRecurrentTransactionIfDue(
@@ -157,10 +181,18 @@ class RecurrentExpenseNotificationWorker(
         today: LocalDate,
         notificationHelper: NotificationHelper,
         settingsRepository: SettingsRepository,
+        budgetRepository: BudgetRepository,
     ) {
         val frequency = transaction.recurrentFrequency ?: return
-        if (!isDueToday(transaction, today, frequency)) {
+        if (!RecurringExpenseCalculator().isRecurringDueToday(transaction, today)) {
             logcat { "Recurrent notification worker fired but transaction is not due today: transactionId=${transaction.id} today=$today" }
+            return
+        }
+
+        val stableId = transaction.sourceTransactionId ?: transaction.id
+        val paidDates = budgetRepository.getPaidOccurrenceDatesFor(stableId)
+        if (paidDates.contains(today)) {
+            logcat { "Recurrent notification worker fired but today's occurrence is already marked paid: transactionId=${transaction.id} today=$today" }
             return
         }
 
@@ -174,7 +206,10 @@ class RecurrentExpenseNotificationWorker(
         notificationHelper.showRecurrentExpenseNotification(
             amount = transaction.amount.toPlainString(),
             comment = transaction.comment,
-            currency = settings.currencyCode
+            currency = settings.currencyCode,
+            frequency = frequency,
+            transactionId = stableId,
+            occurrenceDate = today,
         )
         settingsRepository.setString(dedupeKey, today.toString())
         logcat { "Recurrent expense notification shown for transactionId=${transaction.id} date=$today" }
@@ -183,41 +218,42 @@ class RecurrentExpenseNotificationWorker(
     private fun recurrentNotificationDedupeKey(transaction: Transaction, date: LocalDate) =
         "$LAST_RECURRENT_NOTIFICATION_PREFIX${transaction.id}_${date}"
 
-    private fun isDueToday(transaction: Transaction, today: LocalDate, frequency: RecurrentFrequency): Boolean {
-        val startDate = transaction.date?.toLocalDate() ?: return false
-        
-        val endDate = transaction.recurrentEndDate?.toLocalDate()
-        if (endDate != null && today.isAfter(endDate)) {
-            return false
-        }
-        
-        if (today.isBefore(startDate)) {
-            return false
+    private suspend fun notifyUpcomingOccurrence(
+        transaction: Transaction,
+        occurrenceDate: LocalDate,
+        settings: BudgetSettings,
+        today: LocalDate,
+        notificationHelper: NotificationHelper,
+        settingsRepository: SettingsRepository,
+        budgetRepository: BudgetRepository,
+    ) {
+        val daysUntil = ChronoUnit.DAYS.between(today, occurrenceDate)
+        if (daysUntil <= 0L) {
+            logcat { "Upcoming reminder skipped; occurrence is not ahead anymore: transactionId=${transaction.id} occurrenceDate=$occurrenceDate today=$today" }
+            return
         }
 
-        return when (frequency) {
-            RecurrentFrequency.WEEKLY -> {
-                val daysBetween = ChronoUnit.DAYS.between(startDate, today).toInt()
-                daysBetween >= 0 && daysBetween % 7 == 0
-            }
-            RecurrentFrequency.BIWEEKLY -> {
-                val daysBetween = ChronoUnit.DAYS.between(startDate, today).toInt()
-                daysBetween >= 0 && daysBetween % 14 == 0
-            }
-            RecurrentFrequency.MONTHLY -> {
-                val billingDay = transaction.subscriptionDay ?: startDate.dayOfMonth
-                val todayDay = today.dayOfMonth
-                
-                if (todayDay != billingDay) {
-                    return false
-                }
-                
-                // For monthly subscriptions, we should notify on the billing day 
-                // as long as we're within the subscription period (startDate to endDate)
-                // This handles both the first billing and subsequent billings
-                true
-            }
+        val stableId = transaction.sourceTransactionId ?: transaction.id
+        if (budgetRepository.getPaidOccurrenceDatesFor(stableId).contains(occurrenceDate)) {
+            logcat { "Upcoming reminder skipped; occurrence already resolved: transactionId=${transaction.id} occurrenceDate=$occurrenceDate" }
+            return
         }
+
+        val dedupeKey = "$LAST_UPCOMING_NOTIFICATION_PREFIX${transaction.id}_$occurrenceDate"
+        if (settingsRepository.getString(dedupeKey) != null) {
+            logcat { "Skipping duplicate upcoming reminder: transactionId=${transaction.id} occurrenceDate=$occurrenceDate" }
+            return
+        }
+
+        notificationHelper.showUpcomingSubscriptionNotification(
+            amount = transaction.amount.toPlainString(),
+            comment = transaction.comment,
+            daysUntil = daysUntil,
+            currency = settings.currencyCode,
+            transactionId = stableId,
+            occurrenceDate = occurrenceDate,
+        )
+        settingsRepository.setString(dedupeKey, today.toString())
+        logcat { "Upcoming recurrent reminder shown for transactionId=${transaction.id} occurrenceDate=$occurrenceDate daysUntil=$daysUntil" }
     }
-
 }

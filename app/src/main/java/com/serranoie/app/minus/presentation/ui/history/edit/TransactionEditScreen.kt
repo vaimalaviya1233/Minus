@@ -1,10 +1,11 @@
 package com.serranoie.app.minus.presentation.ui.history.edit
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,19 +14,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CreditCard
-import com.serranoie.app.minus.presentation.LocalWindowInsets
-import androidx.compose.material3.ElevatedToggleButton
+import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,19 +35,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
+import com.serranoie.app.minus.domain.model.SupportedCurrency
 import com.serranoie.app.minus.domain.model.Transaction
-import com.serranoie.app.minus.presentation.util.handleHardwareNumpadKeyEvent
+import com.serranoie.app.minus.domain.time.CalendarSystem
+import com.serranoie.app.minus.presentation.LocalWindowInsets
 import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetNumpadIntent
 import com.serranoie.app.minus.presentation.ui.editor.calculation.evaluateCalculation
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.runtime.LaunchedEffect
 import com.serranoie.app.minus.presentation.ui.editor.category.CategoryToolbar
 import com.serranoie.app.minus.presentation.ui.editor.category.FocusController
 import com.serranoie.app.minus.presentation.ui.editor.dialogs.CreditCutoffDayDialog
@@ -57,8 +60,8 @@ import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditMode
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditStage
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditorState
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.Numpad
-import com.serranoie.app.minus.presentation.ui.theme.displayLargeCondensed
-import com.serranoie.app.minus.presentation.util.font.format.symbolOnlyCurrencyFormat
+import com.serranoie.app.minus.presentation.util.handleHardwareNumpadKeyEvent
+import com.serranoie.app.minus.presentation.util.withTone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -70,6 +73,8 @@ import java.util.Date
 import kotlin.time.Duration.Companion.milliseconds
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.Transaction as NumpadTransaction
 
+private const val ExitPillContentTone = 10.0
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TransactionEditScreen(
@@ -79,26 +84,30 @@ fun TransactionEditScreen(
     currencyCode: String = "USD",
     tags: List<String> = emptyList(),
     isCreditQuickToggleEnabled: Boolean = false,
+    isExtraNoteEnabled: Boolean = false,
     creditCardCutoffDay: Int? = null,
     onUpdateCreditCutoffDay: (Int) -> Unit = {},
     onCancel: () -> Unit = {},
     onSave: (
         newAmount: BigDecimal,
         newComment: String,
+        newNote: String,
         newDateTime: LocalDateTime,
         newIsRecurrent: Boolean,
         newFrequency: RecurrentFrequency?,
         newEndDate: LocalDate?,
         newSubscriptionDay: Int?,
         newIsCredit: Boolean
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
-    val currencyFormat = symbolOnlyCurrencyFormat(currencyCode)
     val scope = rememberCoroutineScope()
 
     var editedAmount by remember { mutableStateOf(transaction.amount.toString()) }
     var editedComment by remember { mutableStateOf(transaction.comment) }
+    var editedNote by remember { mutableStateOf(transaction.note) }
     var editedDate by remember {
         mutableStateOf(transaction.date?.toLocalDate() ?: LocalDate.now())
     }
@@ -111,7 +120,11 @@ fun TransactionEditScreen(
         mutableStateOf(transaction.recurrentFrequency ?: RecurrentFrequency.MONTHLY)
     }
     var subscriptionDay by remember {
-        mutableIntStateOf(transaction.subscriptionDay ?: transaction.date?.dayOfMonth ?: 1)
+        mutableIntStateOf(
+            transaction.subscriptionDay
+                ?: transaction.date?.toLocalDate()?.let(CalendarSystem.current()::dayOfMonth)
+                ?: 1
+        )
     }
     var recurrentEndDate by remember {
         mutableStateOf(transaction.recurrentEndDate?.toLocalDate() ?: budgetEndDate.plusMonths(3))
@@ -125,6 +138,7 @@ fun TransactionEditScreen(
 
     val focusController = remember { FocusController() }
     val focusRequester = remember { FocusRequester() }
+    var isCategoryEditorFocused by remember { mutableStateOf(false) }
 
     var isCalculation by remember { mutableStateOf(false) }
 
@@ -133,10 +147,6 @@ fun TransactionEditScreen(
         configuration.keyboard == android.content.res.Configuration.KEYBOARD_QWERTY
     val screenHeight = configuration.screenHeightDp.dp
     val targetNumpadHeight = if (hasHardKeyboard) 200.dp else screenHeight * 0.48f
-
-    val baseTextStyle = MaterialTheme.typography.displayLargeCondensed.copy(
-        fontWeight = FontWeight.W500
-    )
 
     val editorState = remember(editedAmount) {
         EditorState(
@@ -164,11 +174,16 @@ fun TransactionEditScreen(
             .focusRequester(focusRequester)
             .focusable()
             .onKeyEvent { keyEvent ->
+                if (isCategoryEditorFocused) {
+                    return@onKeyEvent false
+                }
                 handleHardwareNumpadKeyEvent(keyEvent) { intent ->
                     when (intent) {
                         is BudgetNumpadIntent.NumberTapped -> {
-                            editedAmount = if (editedAmount == "0") intent.digit else editedAmount + intent.digit
+                            editedAmount =
+                                if (editedAmount == "0") intent.digit else editedAmount + intent.digit
                         }
+
                         BudgetNumpadIntent.DotTapped -> {
                             val lastChar = editedAmount.lastOrNull()
                             if (editedAmount.isEmpty() || (lastChar != null && lastChar in "+-×÷")) {
@@ -181,26 +196,42 @@ fun TransactionEditScreen(
                                 }
                             }
                         }
+
                         BudgetNumpadIntent.BackspaceTapped -> {
                             editedAmount = editedAmount.dropLast(1).ifEmpty { "0" }
                         }
+
                         BudgetNumpadIntent.ResetInputTapped -> {
                             editedAmount = "0"
                         }
+
                         is BudgetNumpadIntent.OperatorTapped -> {
                             val lastChar = editedAmount.lastOrNull()
                             if (editedAmount.isNotEmpty() && lastChar != null && lastChar !in "+-×÷" && lastChar != '.') {
                                 editedAmount += intent.operator.toString()
                             }
                         }
+
                         BudgetNumpadIntent.EqualsTapped -> {
                             val result = evaluateCalculation(editedAmount)
                             if (result != null) editedAmount = result
                         }
+
                         BudgetNumpadIntent.ApplyTapped -> {
                             val newAmount = editedAmount.toBigDecimalOrNull() ?: transaction.amount
-                            onSave(newAmount, editedComment, editedDate.atTime(editedTime), isRecurrent, if (isRecurrent) selectedFrequency else null, if (isRecurrent) recurrentEndDate else null, if (isRecurrent && selectedFrequency == RecurrentFrequency.MONTHLY) subscriptionDay else null, isCredit)
+                            onSave(
+                                newAmount,
+                                editedComment,
+                                editedNote.trim(),
+                                editedDate.atTime(editedTime),
+                                isRecurrent,
+                                if (isRecurrent) selectedFrequency else null,
+                                if (isRecurrent) endDateFor(selectedFrequency, recurrentEndDate, editedDate) else null,
+                                if (isRecurrent && selectedFrequency == RecurrentFrequency.MONTHLY) subscriptionDay else null,
+                                isCredit
+                            )
                         }
+
                         else -> {}
                     }
                 }
@@ -213,31 +244,40 @@ fun TransactionEditScreen(
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
         }
-        TransactionEditTopBar(
-            isRecurrent = transaction.isRecurrent,
-            onCancel = onCancel,
-        )
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            RecurrenceToggleButton(
-                isRecurrent = isRecurrent,
-                onToggle = {
-                    scope.launch {
-                        delay(180.milliseconds)
-                        showRecurrentBottomSheet = true
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            )
+            val badColor = MinusTheme.budgetStatus.bad
+            Surface(
+                onClick = onCancel,
+                shape = CircleShape,
+                color = badColor,
+                contentColor = badColor.withTone(ExitPillContentTone),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tap_to_exit_edit_transaction),
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                        maxLines = 1,
+                    )
+                }
+            }
 
             if (isCreditQuickToggleEnabled) {
-                ElevatedToggleButton(
+                TransactionEditToggleButton(
                     checked = isCredit,
                     onCheckedChange = { checked ->
                         if (checked && creditCardCutoffDay == null) {
@@ -246,45 +286,57 @@ fun TransactionEditScreen(
                             isCredit = checked
                         }
                     },
-                    modifier = Modifier.height(40.dp),
-                    colors = ToggleButtonDefaults.elevatedToggleButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(
-                            alpha = 0.25f
-                        ),
-                        checkedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.tertiary,
-                        checkedContentColor = MaterialTheme.colorScheme.tertiary
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CreditCard,
-                        contentDescription = "Credit card payment"
-                    )
-                }
-            }
+                    icon = Icons.Rounded.CreditCard,
+                    contentDescription = stringResource(R.string.tutorial_credit_toggle_title),
+                    position = TransactionEditTogglePosition.LEADING,
+                )
 
-            TransactionDateTimeRow(
-                date = editedDate,
-                time = editedTime,
-                onDateClick = { showDatePicker = true },
-                onTimeClick = { showTimePicker = true },
-            )
+                TransactionEditToggleButton(
+                    checked = isRecurrent,
+                    onCheckedChange = {
+                        scope.launch {
+                            delay(180.milliseconds)
+                            showRecurrentBottomSheet = true
+                        }
+                    },
+                    icon = Icons.Rounded.EventRepeat,
+                    contentDescription = stringResource(R.string.recurrent_expense),
+                    position = TransactionEditTogglePosition.TRAILING,
+                )
+            } else {
+                TransactionEditToggleButton(
+                    checked = isRecurrent,
+                    onCheckedChange = {
+                        scope.launch {
+                            delay(180.milliseconds)
+                            showRecurrentBottomSheet = true
+                        }
+                    },
+                    icon = Icons.Rounded.EventRepeat,
+                    contentDescription = stringResource(R.string.recurrent_expense),
+                    position = TransactionEditTogglePosition.STANDALONE,
+                )
+            }
         }
 
-        Box(
+        TransactionDateTimeRow(
+            date = editedDate,
+            time = editedTime,
+            onDateClick = { showDatePicker = true },
+            onTimeClick = { showTimePicker = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        )
+
+        EditAmountDisplay(
+            rawAmount = editedAmount,
+            currencyCode = currencyCode,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(16.dp),
-            contentAlignment = Alignment.TopEnd
-        ) {
-            EditAmountDisplay(
-                rawAmount = editedAmount,
-                currencyFormat = currencyFormat,
-                style = baseTextStyle,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+                .padding(start = 16.dp, end = 16.dp),
+        )
 
         Surface(
             modifier = Modifier
@@ -297,7 +349,11 @@ fun TransactionEditScreen(
                 currentComment = editedComment,
                 stage = EditStage.EDIT_SPENT,
                 onCommentUpdate = { editedComment = it },
+                currentNote = editedNote,
+                onNoteUpdate = { editedNote = it },
+                extraNoteEnabled = isExtraNoteEnabled,
                 editorFocusController = focusController,
+                onEditingChanged = { isCategoryEditorFocused = it },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -312,12 +368,18 @@ fun TransactionEditScreen(
                 .padding(bottom = LocalWindowInsets.current.calculateBottomPadding())
                 .height(targetNumpadHeight),
             editorState = editorState,
+            showThousandsShortcut = remember(currencyCode) {
+                SupportedCurrency.findByCode(currencyCode)?.shouldShowThousandsShortcut == true
+            },
             onNumberInput = { digit ->
                 editedAmount = if (editedAmount == "0") {
                     digit.toString()
                 } else {
                     editedAmount + digit.toString()
                 }
+            },
+            onThousandsInput = {
+                editedAmount = if (editedAmount == "0") "000" else editedAmount + "000"
             },
             onDotInput = {
                 val lastChar = editedAmount.lastOrNull()
@@ -340,7 +402,7 @@ fun TransactionEditScreen(
             onApply = {
                 val newAmount = editedAmount.toBigDecimalOrNull() ?: transaction.amount
                 val frequency = if (isRecurrent) selectedFrequency else null
-                val endDate = if (isRecurrent) recurrentEndDate else null
+                val endDate = if (isRecurrent) endDateFor(selectedFrequency, recurrentEndDate, editedDate) else null
                 val subDay = if (isRecurrent && selectedFrequency == RecurrentFrequency.MONTHLY) {
                     subscriptionDay
                 } else {
@@ -350,6 +412,7 @@ fun TransactionEditScreen(
                 onSave(
                     newAmount,
                     editedComment,
+                    editedNote.trim(),
                     editedDate.atTime(editedTime),
                     isRecurrent,
                     frequency,
@@ -423,6 +486,7 @@ fun TransactionEditScreen(
                 selectedFrequency = selectedFrequency,
                 subscriptionDay = subscriptionDay,
                 recurrentEndDate = recurrentEndDate,
+                onceDate = editedDate,
                 onSaveConfiguration = { newIsRecurrent, newFrequency, newSubscriptionDay, newEndDate ->
                     isRecurrent = newIsRecurrent
                     selectedFrequency = newFrequency
@@ -468,7 +532,7 @@ fun TransactionEditScreenPreview() {
             currencyCode = "USD",
             isCreditQuickToggleEnabled = true,
             onCancel = {},
-            onSave = { _, _, _, _, _, _, _, _ -> }
+            onSave = { _, _, _, _, _, _, _, _, _ -> }
         )
     }
 }
@@ -492,9 +556,12 @@ fun TransactionEditScreenRecurringPreview() {
             budgetStartDate = LocalDate.now().minusDays(15),
             budgetEndDate = LocalDate.now().plusDays(15),
             currencyCode = "USD",
-            isCreditQuickToggleEnabled = true,
+            isCreditQuickToggleEnabled = false,
             onCancel = {},
-            onSave = { _, _, _, _, _, _, _, _ -> }
+            onSave = { _, _, _, _, _, _, _, _, _ -> }
         )
     }
 }
+
+private fun endDateFor(frequency: RecurrentFrequency, endDate: LocalDate, date: LocalDate): LocalDate =
+    if (frequency == RecurrentFrequency.ONCE) date else endDate

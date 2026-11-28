@@ -4,8 +4,11 @@ import com.serranoie.app.minus.domain.model.ArchivedBudget
 import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetSplitMode
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
+import com.serranoie.app.minus.domain.model.RecurrentOccurrenceStatus
 import com.serranoie.app.minus.domain.model.RemainingBudgetStrategy
+import com.serranoie.app.minus.domain.model.SavingsPocket
 import org.apache.commons.csv.CSVFormat
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -24,6 +27,8 @@ class MinusCsvParser {
         val errors = mutableListOf<String>()
         val rows = mutableListOf<CsvTransactionRow>()
         val archivedBudgets = mutableListOf<ArchivedBudget>()
+        val paidOccurrences = mutableListOf<PaidRecurrentOccurrence>()
+        val pockets = mutableListOf<SavingsPocket>()
         var metadata: CsvBackupMetadata? = null
 
         val format = CSVFormat.DEFAULT.builder()
@@ -53,9 +58,23 @@ class MinusCsvParser {
                     return@forEachIndexed
                 }
 
+                if (dateRaw == MinusCsvContract.MARKER_POCKET) {
+                    runCatching { parsePocket(raw) }
+                        .onSuccess { pockets.add(it) }
+                        .onFailure { throwable -> errors.add("Line $lineNo savings pocket discarded: ${throwable.message}") }
+                    return@forEachIndexed
+                }
+
+                if (dateRaw == MinusCsvContract.MARKER_PAID_OCCURRENCE) {
+                    runCatching { parsePaidOccurrence(raw) }
+                        .onSuccess { paidOccurrences.add(it) }
+                        .onFailure { throwable -> errors.add("Line $lineNo paid occurrence discarded: ${throwable.message}") }
+                    return@forEachIndexed
+                }
+
                 runCatching {
                     val row = parseRecord(raw)
-                    if (row.amount <= BigDecimal.ZERO) {
+                    if (row.amount <= BigDecimal.ZERO && row.pocketId == null && !row.isAdjustment) {
                         errors.add("Line $lineNo discarded: amount must be > 0")
                         null
                     } else {
@@ -73,14 +92,19 @@ class MinusCsvParser {
             rows = rows,
             metadata = metadata,
             archivedBudgets = archivedBudgets,
-            errors = errors
+            paidOccurrences = paidOccurrences,
+            errors = errors,
+            pockets = pockets,
         )
     }
 
     private fun parseRecord(raw: Map<String, String>): CsvTransactionRow {
         val date = LocalDateTime.parse(raw.valueOf(MinusCsvContract.COL_DATE), dateTimeFormatter)
         val amount = raw.valueOf(MinusCsvContract.COL_AMOUNT).toBigDecimal()
-        val comment = raw.valueOf(MinusCsvContract.COL_COMMENT)
+        val comment = raw.valueOf(MinusCsvContract.COL_CATEGORY)
+            .ifEmpty { raw.valueOf(MinusCsvContract.COL_COMMENT_LEGACY) }
+        val note = raw.valueOf(MinusCsvContract.COL_EXTRA_NOTE)
+            .ifEmpty { raw.valueOf(MinusCsvContract.COL_NOTE_LEGACY) }
 
         val isRecurrent = raw.valueOf(MinusCsvContract.COL_IS_RECURRENT).trim() == "1"
         val frequency = raw.valueOf(MinusCsvContract.COL_FREQUENCY)
@@ -114,6 +138,7 @@ class MinusCsvParser {
             date = date,
             amount = amount,
             comment = comment,
+            note = note,
             isRecurrent = isRecurrent,
             frequency = frequency,
             endDate = endDate,
@@ -121,8 +146,19 @@ class MinusCsvParser {
             isCredit = isCredit,
             isCreditPaid = isCreditPaid,
             periodId = periodId,
+            createdAt = raw.valueOf(MinusCsvContract.COL_CREATED_AT).toLongOrNull(),
+            isAdjustment = raw.valueOf(MinusCsvContract.COL_IS_ADJUSTMENT) == "1",
+            pocketId = raw.valueOf(MinusCsvContract.COL_POCKET_ID).toLongOrNull()?.takeIf { it > 0L },
         )
     }
+
+    private fun parsePocket(raw: Map<String, String>): SavingsPocket = SavingsPocket(
+        id = raw.valueOf(MinusCsvContract.COL_ID).toLong().also { require(it > 0L) { "pocket id must be > 0" } },
+        name = raw.valueOf(MinusCsvContract.COL_CATEGORY),
+        target = raw.valueOf(MinusCsvContract.COL_AMOUNT).takeIf { it.isNotBlank() }?.toBigDecimal(),
+        targetDate = raw.valueOf(MinusCsvContract.COL_END_DATE).takeIf { it.isNotBlank() }?.let { LocalDate.parse(it, dateFormatter) },
+        createdAt = raw.valueOf(MinusCsvContract.COL_CREATED_AT).toLongOrNull() ?: System.currentTimeMillis(),
+    )
 
     private fun parseArchivedBudget(raw: Map<String, String>): ArchivedBudget {
         val spentAmount = raw.valueOf(MinusCsvContract.COL_AMOUNT).toBigDecimal()
@@ -144,6 +180,18 @@ class MinusCsvParser {
             currencyCode = currencyCode,
             periodType = periodType,
             createdAt = createdAt
+        )
+    }
+
+    private fun parsePaidOccurrence(raw: Map<String, String>): PaidRecurrentOccurrence {
+        val transactionId = raw.valueOf(MinusCsvContract.COL_ID).toLong()
+        val status = RecurrentOccurrenceStatus.valueOf(raw.valueOf(MinusCsvContract.COL_BUDGET_PERIOD))
+        val occurrenceDate = LocalDate.parse(raw.valueOf(MinusCsvContract.COL_BUDGET_START_DATE), dateFormatter)
+
+        return PaidRecurrentOccurrence(
+            transactionId = transactionId,
+            occurrenceDate = occurrenceDate,
+            status = status
         )
     }
 
@@ -183,9 +231,9 @@ class MinusCsvParser {
                 try {
                     BudgetSplitMode.valueOf(it)
                 } catch (_: Exception) {
-                    BudgetSplitMode.STATIC
+                    BudgetSplitMode.DYNAMIC
                 }
-            } ?: BudgetSplitMode.STATIC
+            } ?: BudgetSplitMode.DYNAMIC
 
         return CsvBackupMetadata(
             budgetSettings = BudgetSettings(

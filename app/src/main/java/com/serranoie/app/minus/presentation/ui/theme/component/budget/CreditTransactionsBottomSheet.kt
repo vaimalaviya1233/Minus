@@ -47,16 +47,18 @@ import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.CreditCard
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.domain.model.calculatePaymentDueDate
+import com.serranoie.app.minus.domain.time.CalendarSystem
 import com.serranoie.app.minus.presentation.ui.editor.dialogs.CreditCutoffDayDialog
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.labelLargeCondensed
 import com.serranoie.app.minus.presentation.ui.theme.titleMediumCondensed
+import com.serranoie.app.minus.presentation.util.censor
+import com.serranoie.app.minus.presentation.util.font.format.localizedFormatter
 import com.serranoie.app.minus.presentation.util.font.format.prettyDate
 import com.serranoie.app.minus.presentation.util.font.format.symbolOnlyCurrencyFormat
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 
 @Composable
 fun CreditTransactionsBottomSheet(
@@ -125,9 +127,9 @@ fun CreditTransactionsBottomSheet(
                         )
                     }
                     Text(
+                        modifier = Modifier.censor(),
                         text = currencyFormat.format(tx.amount),
                         style = MaterialTheme.typography.titleSmallEmphasized,
-                        fontWeight = FontWeight.Bold
                     )
                     IconButton(
                         onClick = { onPayTransactionClick(tx.id) },
@@ -136,7 +138,6 @@ fun CreditTransactionsBottomSheet(
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = stringResource(R.string.mark_as_paid),
-                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -183,13 +184,13 @@ fun CreditCardVisualization(
 
     // If today is after the calculated due date, show the one for the next month
     val displayDueDate = if (today.isAfter(dueDate)) {
-        val nextMonthDate = today.plusMonths(1)
+        val nextMonthDate = CalendarSystem.current().plusMonths(today, 1)
         calculatePaymentDueDate(card, nextMonthDate)
     } else {
         dueDate
     }
 
-    val dueDateText = displayDueDate.format(DateTimeFormatter.ofPattern("dd MMMM"))
+    val dueDateText = displayDueDate.let(localizedFormatter("dd MMMM"))
 
     Box(
         modifier = modifier
@@ -200,8 +201,8 @@ fun CreditCardVisualization(
             .padding(18.dp)
     ) {
         Text(
-            text = "Credit Card",
-            style = MaterialTheme.typography.displayLargeEmphasized,
+            text = "CREDIT CARD",
+            style = MaterialTheme.typography.displayMediumEmphasized,
             fontWeight = FontWeight.Black,
             color = MaterialTheme.colorScheme.onTertiaryContainer,
             modifier = Modifier
@@ -209,7 +210,7 @@ fun CreditCardVisualization(
                 .alpha(0.05f),
             textAlign = TextAlign.Center,
             softWrap = true,
-            lineHeight = 64.sp
+            lineHeight = 48.sp
         )
 
         Surface(
@@ -239,6 +240,7 @@ fun CreditCardVisualization(
                 color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
             )
             Text(
+                modifier = Modifier.censor(),
                 text = currencyFormat.format(totalOwed),
                 style = MaterialTheme.typography.headlineLargeEmphasized,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -260,7 +262,7 @@ fun CreditCardVisualization(
 
         IconButton(
             onClick = onEditClick,
-            modifier = Modifier.align(Alignment.BottomEnd)
+            modifier = Modifier.align(Alignment.TopEnd)
         ) {
             Icon(
                 imageVector = Icons.Default.Edit,

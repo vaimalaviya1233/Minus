@@ -4,11 +4,20 @@ package com.serranoie.app.minus.presentation.ui.editor
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.EaseInOutQuad
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -21,6 +30,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,12 +38,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.EventRepeat
+import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.serranoie.app.minus.domain.model.SavingsPocket
+import com.serranoie.app.minus.presentation.ui.analytics.pocketDisplayName
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -55,9 +71,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -86,35 +104,44 @@ import com.serranoie.app.minus.domain.model.BudgetPeriod
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.BudgetSplitMode
 import com.serranoie.app.minus.domain.model.BudgetState
+import com.serranoie.app.minus.domain.model.CategoryLimitUnit
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.SupportedCurrency
 import com.serranoie.app.minus.domain.model.SymbolPosition
 import com.serranoie.app.minus.presentation.ui.budget.BudgetUiState
 import com.serranoie.app.minus.presentation.ui.editor.calculation.evaluateCalculation
+import com.serranoie.app.minus.presentation.ui.editor.category.CategoryLimitsUi
 import com.serranoie.app.minus.presentation.ui.editor.category.CategoryToolbar
 import com.serranoie.app.minus.presentation.ui.editor.category.EditableCategoryTag
 import com.serranoie.app.minus.presentation.ui.editor.category.FocusController
+import com.serranoie.app.minus.presentation.ui.editor.category.NewCategoryTag
+import com.serranoie.app.minus.presentation.ui.editor.category.PocketTag
+import com.serranoie.app.minus.presentation.ui.editor.category.SelectedCategoryLimitCard
 import com.serranoie.app.minus.presentation.ui.editor.dialogs.CreditCutoffDayDialog
 import com.serranoie.app.minus.presentation.ui.editor.dialogs.RecurrentExpenseDialog
+import com.serranoie.app.minus.presentation.ui.editor.note.EditableNoteTag
 import com.serranoie.app.minus.presentation.ui.editor.sheets.BudgetPeriodSheet
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.colorButton
 import com.serranoie.app.minus.presentation.ui.theme.component.AutoResizeBasicTextField
-import com.serranoie.app.minus.presentation.ui.theme.component.budget.BudgetPill
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.formula.LocalBudgetFormulaHost
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.pill.BUDGET_PILL_FORMULA_KEY
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.pill.BudgetPill
 import com.serranoie.app.minus.presentation.ui.theme.component.numpad.EditStage
 import com.serranoie.app.minus.presentation.ui.theme.displayLargeCondensed
 import com.serranoie.app.minus.presentation.ui.theme.titleSmallCondensed
 import com.serranoie.app.minus.presentation.ui.tutorial.TutorialBoxState
 import com.serranoie.app.minus.presentation.ui.tutorial.markForTutorial
 import com.serranoie.app.minus.presentation.util.LocalCensorMode
+import com.serranoie.app.minus.presentation.util.Utils.strongHapticFeedback
 import com.serranoie.app.minus.presentation.util.Utils.weakHapticFeedback
 import com.serranoie.app.minus.presentation.util.font.format.symbolOnlyCurrencyFormat
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import logcat.logcat
+import com.serranoie.app.minus.presentation.util.haptic.HapticUtil.performUIHaptic
 import java.math.BigDecimal
 import java.time.LocalDate
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val EditorFontSize = 96.sp
 private const val EditorSymbolScale = 0.45f
@@ -136,6 +163,9 @@ fun Editor(
     onOpenSettings: () -> Unit,
     onOpenAnalytics: () -> Unit = {},
     onOpenWallet: () -> Unit = {},
+    onUnresolvedSurplusBannerClick: () -> Unit = {},
+    onPendingLeftoverClick: () -> Unit = {},
+    leftoverChoiceOpen: Boolean = false,
     openWalletOnStart: Boolean = false,
     showBudgetPeriodSheet: Boolean = false,
     forceBudgetPeriodSheetSetup: Boolean = false,
@@ -147,13 +177,21 @@ fun Editor(
     onBudgetPillClickForTutorial: () -> Unit = {},
     onAnalyticsClickForTutorial: () -> Unit = {},
     onChangePeriod: (BudgetPeriod) -> Unit = {},
-    onFinishBudgetEarly: () -> Unit = {},
+    onFinishBudgetEarly: () -> Unit,
     onSaveBudget: (BudgetSettings) -> Unit = {},
     onCommentUpdate: (String) -> Unit = {},
+    onNoteUpdate: (String) -> Unit = {},
     onDeleteTag: (String) -> Unit = {},
+    onSetCategoryLimit: ((String, BigDecimal?, CategoryLimitUnit) -> Unit)?,
+    onCreateCategory: suspend (String) -> Boolean = { true },
+    onCategoryEditingChanged: (Boolean) -> Unit = {},
     onRecurrentToggle: (Boolean) -> Unit = {},
     onCreditToggle: (Boolean) -> Unit = {},
+    onSetAsideToggle: (Boolean) -> Unit = {},
+    onPocketSelected: (Long) -> Unit = {},
     showCreditQuickToggleFeature: Boolean = false,
+    extraNoteEnabled: Boolean = false,
+    newCategoryTagEnabled: Boolean = false,
     directCategoryPopupEnabled: Boolean = false,
     categoryGridModeEnabled: Boolean = false,
     isCategoryGridVisible: Boolean = false,
@@ -178,6 +216,25 @@ fun Editor(
     val configuration = LocalConfiguration.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val budgetPillBounce = remember { Animatable(1f) }
+    val activeTransactionCount = uiState.transactions.count { !it.isDeleted }
+    val lastTransactionCount = remember { mutableStateOf(activeTransactionCount) }
+    LaunchedEffect(activeTransactionCount) {
+        val added = activeTransactionCount == lastTransactionCount.value + 1
+        lastTransactionCount.value = activeTransactionCount
+        if (added) {
+            budgetPillBounce.animateTo(
+                1.1f,
+                tween(durationMillis = 90, easing = FastOutSlowInEasing)
+            )
+            budgetPillBounce.animateTo(
+                1f,
+                tween(durationMillis = 140, easing = FastOutSlowInEasing)
+            )
+            view.strongHapticFeedback()
+        }
+    }
+
     val isSquareScreen =
         configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat() > 0.8f
     val topBarHeight = if (isSquareScreen) 54.dp else 66.dp
@@ -189,7 +246,10 @@ fun Editor(
             budgetSettings = uiState.budgetSettings,
             onDismiss = onDismissRecurrentDialog,
             onConfirm = onRecurrentExpenseConfirm,
+            budgetState = uiState.budgetState,
+            amount = uiState.pendingRecurrentAmount,
             fallbackComments = mapOf(
+                RecurrentFrequency.ONCE to stringResource(R.string.recurrent_ticket_once_unnamed),
                 RecurrentFrequency.WEEKLY to stringResource(R.string.recurrent_ticket_weekly_unnamed),
                 RecurrentFrequency.BIWEEKLY to stringResource(R.string.recurrent_ticket_biweekly_unnamed),
                 RecurrentFrequency.MONTHLY to stringResource(R.string.recurrent_ticket_monthly_unnamed),
@@ -222,21 +282,35 @@ fun Editor(
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val periodSurplus = uiState.hasUnresolvedRolloverSurplus
+            val pendingLeftover = uiState.budgetState?.pendingLeftover?.takeIf { it.signum() > 0 }
             BudgetPill(
                 budgetState = uiState.budgetState,
                 budgetSettings = uiState.budgetSettings,
                 viewPeriod = selectedViewPeriod ?: BudgetPeriod.DAILY,
                 currencyCode = uiState.budgetSettings?.currencyCode ?: "USD",
                 centerRemainingAmount = animState == AnimState.EDITING,
-                splitMode = uiState.budgetSettings?.splitMode ?: BudgetSplitMode.STATIC,
+                splitMode = uiState.budgetSettings?.splitMode ?: BudgetSplitMode.DYNAMIC,
                 calculationPreview = uiState.calculationPreview,
+                draftAmount = uiState.numpadDraftAmount,
+                hasUnresolvedSurplus = periodSurplus || pendingLeftover != null,
+                unresolvedSurplusAmount = if (periodSurplus) uiState.unresolvedSurplusAmount else pendingLeftover,
                 onOpenBudgetSheet = {
                     view.weakHapticFeedback()
                     onShowBudgetPeriodSheet()
                 },
+                onUnresolvedSurplusClick = {
+                    view.weakHapticFeedback()
+                    if (periodSurplus) onUnresolvedSurplusBannerClick() else onPendingLeftoverClick()
+                },
+                pinSurplusFace = leftoverChoiceOpen,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        scaleX = budgetPillBounce.value
+                        scaleY = budgetPillBounce.value
+                    }
                     .animateContentSize(animationSpec = tween(200))
                     .padding(end = 8.dp)
                     .then(budgetPillHintAnchorModifier)
@@ -261,6 +335,16 @@ fun Editor(
                         modifier = Modifier.fillMaxHeight(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (uiState.pockets.isNotEmpty()) {
+                            SetAsideToggle(
+                                checked = uiState.isSetAsideEnabled,
+                                onCheckedChange = { checked ->
+                                    performUIHaptic(view)
+                                    onSetAsideToggle(checked)
+                                },
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         if (showCreditQuickToggleFeature) {
                             FlowRow(
                                 modifier = Modifier.fillMaxHeight(),
@@ -286,7 +370,10 @@ fun Editor(
                                 ) {
                                     ToggleButton(
                                         checked = uiState.isCreditEnabled,
-                                        onCheckedChange = onCreditToggle,
+                                        onCheckedChange = {
+                                            performUIHaptic(view)
+                                            onCreditToggle(it)
+                                        },
                                         shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                                         modifier = Modifier
                                             .fillMaxHeight()
@@ -298,7 +385,9 @@ fun Editor(
                                                 ) else m
                                             },
                                         colors = ToggleButtonDefaults.toggleButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(
+                                                alpha = 0.65f
+                                            ),
                                             checkedContainerColor = MaterialTheme.colorScheme.tertiary,
                                             contentColor = MaterialTheme.colorScheme.tertiary,
                                             checkedContentColor = MaterialTheme.colorScheme.onTertiary
@@ -328,7 +417,10 @@ fun Editor(
                                 ) {
                                     ToggleButton(
                                         checked = uiState.isRecurrentEnabled,
-                                        onCheckedChange = onRecurrentToggle,
+                                        onCheckedChange = { checked ->
+                                            performUIHaptic(view)
+                                            onRecurrentToggle(checked)
+                                        },
                                         shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                                         modifier = Modifier
                                             .fillMaxHeight()
@@ -340,7 +432,9 @@ fun Editor(
                                                 ) else m
                                             },
                                         colors = ToggleButtonDefaults.toggleButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(
+                                                alpha = 0.65f
+                                            ),
                                             checkedContainerColor = MaterialTheme.colorScheme.tertiary,
                                             contentColor = MaterialTheme.colorScheme.tertiary,
                                             checkedContentColor = MaterialTheme.colorScheme.onTertiary
@@ -371,7 +465,10 @@ fun Editor(
                             ) {
                                 ToggleButton(
                                     checked = uiState.isRecurrentEnabled,
-                                    onCheckedChange = onRecurrentToggle,
+                                    onCheckedChange = { checked ->
+                                        performUIHaptic(view)
+                                        onRecurrentToggle(checked)
+                                    },
                                     shapes = ToggleButtonDefaults.shapes(),
                                     modifier = Modifier
                                         .fillMaxHeight()
@@ -383,7 +480,9 @@ fun Editor(
                                             ) else m
                                         },
                                     colors = ToggleButtonDefaults.toggleButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(
+                                            alpha = 0.65f
+                                        ),
                                         checkedContainerColor = MaterialTheme.colorScheme.tertiary,
                                         contentColor = MaterialTheme.colorScheme.tertiary,
                                         checkedContentColor = MaterialTheme.colorScheme.onTertiary
@@ -412,7 +511,7 @@ fun Editor(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.BarChart,
-                                    contentDescription = "Analytics",
+                                    contentDescription = stringResource(R.string.analytics_title),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(28.dp),
                                 )
@@ -440,7 +539,7 @@ fun Editor(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Settings",
+                                        contentDescription = stringResource(R.string.settings_title),
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(28.dp),
                                     )
@@ -467,14 +566,25 @@ fun Editor(
             label = "editorContent"
         ) { state ->
             if (state == AnimState.EDITING) {
-                logcat("IMPL:TUTORIAL") { "Editor entered EDITING state → composing EditingContent (category tag + recurrent will register)" }
                 EditingContent(
                     input = uiState.numpadInput,
                     currencyCode = uiState.budgetSettings?.currencyCode ?: "USD",
                     tags = uiState.tags,
                     currentComment = uiState.currentComment,
+                    currentNote = uiState.currentNote,
+                    extraNoteEnabled = extraNoteEnabled,
                     onCommentUpdate = onCommentUpdate,
+                    onNoteUpdate = onNoteUpdate,
                     onDeleteTag = onDeleteTag,
+                    limits = onSetCategoryLimit?.let { onSetLimit ->
+                        CategoryLimitsUi(
+                            statuses = uiState.categoryLimits,
+                            pendingAmount = uiState.numpadInput.toBigDecimalOrNull(),
+                            currencyCode = uiState.budgetSettings?.currencyCode ?: "USD",
+                            onSetLimit = onSetLimit,
+                        )
+                    },
+                    onCategoryEditingChanged = onCategoryEditingChanged,
                     editorFocusController = editorFocusController,
                     directCategoryPopupEnabled = directCategoryPopupEnabled,
                     categoryGridModeEnabled = categoryGridModeEnabled,
@@ -485,12 +595,19 @@ fun Editor(
                     onDisableCalculationMode = onDisableCalculationMode,
                     onApply = onApply,
                     tutorialBoxState = tutorialBoxState,
+                    pocketPicker = if (uiState.isSetAsideEnabled) {
+                        PocketPicker(uiState.pockets, uiState.selectedPocketId, onPocketSelected)
+                    } else {
+                        null
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 )
             } else {
                 IdleContent(
+                    onCreateCategory = onCreateCategory,
+                    newCategoryTagEnabled = newCategoryTagEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -504,9 +621,7 @@ fun Editor(
             onDismissRequest = onHideBudgetPeriodSheet,
             sheetState = sheetState,
         ) {
-            logcat {
-                "Opening BudgetPeriodSheet: forceBudgetPeriodSheetSetup=$forceBudgetPeriodSheetSetup, hasBudgetSettings=${uiState.budgetSettings != null}, currentPeriodId=${uiState.currentPeriodId}, startInEditMode=$forceBudgetPeriodSheetSetup"
-            }
+            val formulaHost = LocalBudgetFormulaHost.current
             BudgetPeriodSheet(
                 budgetSettings = uiState.budgetSettings,
                 budgetState = uiState.budgetState,
@@ -515,11 +630,9 @@ fun Editor(
                 currencyCode = uiState.budgetSettings?.currencyCode ?: "USD",
                 startInEditMode = forceBudgetPeriodSheetSetup,
                 onPeriodSelected = { newPeriod ->
-                    logcat { "BudgetPeriodSheet onPeriodSelected -> newPeriod=$newPeriod" }
                     onPeriodSelected(newPeriod)
                 },
                 onSaveBudget = { newSettings ->
-                    logcat { "BudgetPeriodSheet onSaveBudget -> $newSettings" }
                     onSaveBudget(newSettings)
                     scope.launch { sheetState.hide() }
                     onHideBudgetPeriodSheet()
@@ -534,6 +647,15 @@ fun Editor(
                     scope.launch { sheetState.hide() }
                     onHideBudgetPeriodSheet()
                 },
+                onShowFormula = formulaHost?.let { host ->
+                    { request ->
+                        scope.launch {
+                            sheetState.hide()
+                            onHideBudgetPeriodSheet()
+                            host.show(BUDGET_PILL_FORMULA_KEY, request)
+                        }
+                    }
+                },
             )
         }
     }
@@ -545,8 +667,13 @@ private fun EditingContent(
     currencyCode: String,
     tags: List<String>,
     currentComment: String,
+    currentNote: String = "",
+    extraNoteEnabled: Boolean = false,
     onCommentUpdate: (String) -> Unit,
+    onNoteUpdate: (String) -> Unit = {},
     onDeleteTag: (String) -> Unit,
+    limits: CategoryLimitsUi?,
+    onCategoryEditingChanged: (Boolean) -> Unit = {},
     editorFocusController: FocusController,
     directCategoryPopupEnabled: Boolean = false,
     categoryGridModeEnabled: Boolean = false,
@@ -557,11 +684,17 @@ private fun EditingContent(
     onDisableCalculationMode: () -> Unit = {},
     onApply: () -> Unit = {},
     tutorialBoxState: TutorialBoxState? = null,
+    pocketPicker: PocketPicker? = null,
     modifier: Modifier = Modifier
 ) {
     val currencyFormat = symbolOnlyCurrencyFormat(currencyCode)
 
     val hasExpressionOperators = remember(input) { input.any { it in "+-×÷" } }
+
+    val isSimpleSignEntry = remember(input) {
+        (input.startsWith("+") || input.startsWith("-")) &&
+                input.substring(1).none { it in "+-×÷" }
+    }
 
     val calculationResult = remember(input, hasExpressionOperators) {
         if (!hasExpressionOperators || input.isEmpty()) return@remember null
@@ -693,51 +826,49 @@ private fun EditingContent(
             }
         }
 
-    val annotatedCalculationResult = remember(calculationResult, currencyCode, symbolStyle, input) {
-        val isSimpleSignEntry = (input.startsWith("+") || input.startsWith("-")) &&
-                input.substring(1).none { it in "+-×÷" }
+    val annotatedCalculationResult =
+        remember(calculationResult, currencyCode, symbolStyle, isSimpleSignEntry) {
+            if (calculationResult == null || isSimpleSignEntry) return@remember null
+            val supportedCurrency = SupportedCurrency.findByCode(currencyCode)
+            val currencySymbol = supportedCurrency?.symbol ?: "$"
+            val isSymbolAtEnd = supportedCurrency?.symbolPosition == SymbolPosition.END
 
-        if (calculationResult == null || isSimpleSignEntry) return@remember null
-        val supportedCurrency = SupportedCurrency.findByCode(currencyCode)
-        val currencySymbol = supportedCurrency?.symbol ?: "$"
-        val isSymbolAtEnd = supportedCurrency?.symbolPosition == SymbolPosition.END
+            val isNegative = calculationResult.startsWith("-")
+            val sign = if (isNegative) "-" else ""
+            val absValue = if (isNegative) calculationResult.substring(1) else calculationResult
 
-        val isNegative = calculationResult.startsWith("-")
-        val sign = if (isNegative) "-" else ""
-        val absValue = if (isNegative) calculationResult.substring(1) else calculationResult
-
-        AnnotatedString.Builder().apply {
-            append("= ")
-            append(sign)
-            if (isSymbolAtEnd) {
-                pushStyle(SpanStyle(fontWeight = FontWeight.Light))
-                append(absValue)
-                pop()
-                pushStyle(
-                    symbolStyle.copy(
-                        fontSize = CalcResultMaxFontSize * EditorSymbolScale,
-                        fontWeight = FontWeight.Bold,
-                        baselineShift = BaselineShift(0f)
+            AnnotatedString.Builder().apply {
+                append("= ")
+                append(sign)
+                if (isSymbolAtEnd) {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Light))
+                    append(absValue)
+                    pop()
+                    pushStyle(
+                        symbolStyle.copy(
+                            fontSize = CalcResultMaxFontSize * EditorSymbolScale,
+                            fontWeight = FontWeight.Bold,
+                            baselineShift = BaselineShift(0f)
+                        )
                     )
-                )
-                append(currencySymbol)
-                pop()
-            } else {
-                pushStyle(
-                    symbolStyle.copy(
-                        fontSize = CalcResultMaxFontSize * EditorSymbolScale,
-                        fontWeight = FontWeight.Bold,
-                        baselineShift = BaselineShift(0f)
+                    append(currencySymbol)
+                    pop()
+                } else {
+                    pushStyle(
+                        symbolStyle.copy(
+                            fontSize = CalcResultMaxFontSize * EditorSymbolScale,
+                            fontWeight = FontWeight.Bold,
+                            baselineShift = BaselineShift(0f)
+                        )
                     )
-                )
-                append(currencySymbol)
-                pop()
-                pushStyle(SpanStyle(fontWeight = FontWeight.Light))
-                append(absValue)
-                pop()
-            }
-        }.toAnnotatedString()
-    }
+                    append(currencySymbol)
+                    pop()
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Light))
+                    append(absValue)
+                    pop()
+                }
+            }.toAnnotatedString()
+        }
 
     val baseTextStyle = MaterialTheme.typography.displayLargeCondensed.copy(
         fontWeight = FontWeight.W500,
@@ -770,7 +901,7 @@ private fun EditingContent(
                 contentAlignment = Alignment.CenterEnd
             ) {
                 AnimatedContent(
-                    targetState = if (hasExpressionOperators && calculationResult != null) "result" else "input",
+                    targetState = if (hasExpressionOperators && calculationResult != null && !isSimpleSignEntry) "result" else "input",
                     transitionSpec = {
                         (
                                 fadeIn(animationSpec = tween(200)) + slideInHorizontally(
@@ -785,7 +916,7 @@ private fun EditingContent(
                     label = "EditorNumberTransition",
                     modifier = Modifier.fillMaxWidth()
                 ) { state ->
-                    if (state == "result" && hasExpressionOperators && calculationResult != null) {
+                    if (state == "result" && hasExpressionOperators && calculationResult != null && !isSimpleSignEntry) {
                         Column(
                             horizontalAlignment = Alignment.End,
                             modifier = Modifier.fillMaxWidth()
@@ -846,69 +977,192 @@ private fun EditingContent(
                 }
             }
 
-            if (categoryGridModeEnabled) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 24.dp, end = 24.dp, bottom = 26.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    EditableCategoryTag(
-                        currentComment = currentComment,
-                        tags = tags,
-                        onCommentUpdate = onCommentUpdate,
-                        editorFocusController = editorFocusController,
-                        modifier = Modifier.let { m ->
-                            if (tutorialBoxState != null) m.markForTutorial(
-                                tutorialBoxState,
-                                index = 3
-                            ) else m
-                        },
-                        extendWidth = toolbarWidth,
-                        onlyIcon = false,
-                        onEdit = {},
-                        onDeleteTag = onDeleteTag,
-                        directCategoryPopupEnabled = directCategoryPopupEnabled,
-                        categoryGridModeEnabled = categoryGridModeEnabled,
-                        isCategoryGridVisible = isCategoryGridVisible,
-                        isCalculation = isCalculation,
-                        onShowCategoryGrid = onShowCategoryGrid,
-                        onHideCategoryGrid = onHideCategoryGrid,
-                        onDisableCalculationMode = onDisableCalculationMode,
+            val selectedLimit = limits?.statuses?.get(currentComment.trim())
+            var shownLimit by remember { mutableStateOf(selectedLimit) }
+            if (selectedLimit != null) shownLimit = selectedLimit
+            AnimatedVisibility(
+                visible = selectedLimit != null,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                shownLimit?.let { status ->
+                    SelectedCategoryLimitCard(
+                        status = status,
+                        pendingAmount = limits?.pendingAmount,
+                        currencyCode = currencyCode,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
                     )
                 }
-            } else {
-                CategoryToolbar(
-                    tags = tags,
-                    currentComment = currentComment,
-                    stage = EditStage.EDIT_SPENT,
-                    onCommentUpdate = onCommentUpdate,
-                    onDeleteTag = onDeleteTag,
-                    editorFocusController = editorFocusController,
-                    directCategoryPopupEnabled = directCategoryPopupEnabled,
-                    categoryGridModeEnabled = categoryGridModeEnabled,
-                    isCategoryGridVisible = isCategoryGridVisible,
-                    isCalculation = isCalculation,
-                    onShowCategoryGrid = onShowCategoryGrid,
-                    onHideCategoryGrid = onHideCategoryGrid,
-                    onDisableCalculationMode = onDisableCalculationMode,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 26.dp)
-                        .let { m ->
-                            if (tutorialBoxState != null) m.markForTutorial(
-                                tutorialBoxState,
-                                index = 3
-                            ) else m
-                        },
-                )
+            }
+
+            var lastPocketPicker by remember { mutableStateOf(pocketPicker) }
+            if (pocketPicker != null) lastPocketPicker = pocketPicker
+            AnimatedContent(
+                targetState = pocketPicker != null,
+                transitionSpec = {
+                    fadeIn(tween(220, easing = EaseInOutQuad)) +
+                        slideInHorizontally(tween(220, easing = EaseInOutQuad)) { it / 4 } togetherWith
+                        fadeOut(tween(150, easing = EaseInOutQuad)) +
+                            slideOutHorizontally(tween(150, easing = EaseInOutQuad)) { it / 4 } using
+                        SizeTransform(clip = false)
+                },
+                contentAlignment = Alignment.BottomEnd,
+                label = "pocketCategorySwap",
+                modifier = Modifier.fillMaxWidth(),
+            ) { showPockets ->
+                val picker = lastPocketPicker
+                if (showPockets && picker != null) {
+                    PocketChips(
+                        picker = picker,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 26.dp),
+                    )
+                } else {
+                    if (categoryGridModeEnabled) {
+                        var isInlineNoteEditing by remember { mutableStateOf(false) }
+                        var isInlineCategoryEditing by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 24.dp, bottom = 26.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (extraNoteEnabled && !isInlineCategoryEditing) {
+                                EditableNoteTag(
+                                    currentNote = currentNote,
+                                    onNoteUpdate = onNoteUpdate,
+                                    editorFocusController = editorFocusController,
+                                    extendWidth = toolbarWidth,
+                                    onlyIcon = false,
+                                    onEdit = { editing ->
+                                        isInlineNoteEditing = editing
+                                        onCategoryEditingChanged(editing || isInlineCategoryEditing)
+                                    },
+                                )
+                            }
+                            if (!isInlineNoteEditing) {
+                                if (extraNoteEnabled && !isInlineCategoryEditing) {
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                EditableCategoryTag(
+                                    currentComment = currentComment,
+                                    tags = tags,
+                                    onCommentUpdate = onCommentUpdate,
+                                    editorFocusController = editorFocusController,
+                                    modifier = Modifier.let { m ->
+                                        if (tutorialBoxState != null) m.markForTutorial(
+                                            tutorialBoxState,
+                                            index = 3
+                                        ) else m
+                                    },
+                                    extendWidth = toolbarWidth,
+                                    onlyIcon = false,
+                                    onEdit = { editing ->
+                                        isInlineCategoryEditing = editing
+                                        onCategoryEditingChanged(editing || isInlineNoteEditing)
+                                    },
+                                    onDeleteTag = onDeleteTag,
+                                    directCategoryPopupEnabled = directCategoryPopupEnabled,
+                                    categoryGridModeEnabled = categoryGridModeEnabled,
+                                    isCategoryGridVisible = isCategoryGridVisible,
+                                    isCalculation = isCalculation,
+                                    onShowCategoryGrid = onShowCategoryGrid,
+                                    onHideCategoryGrid = onHideCategoryGrid,
+                                    onDisableCalculationMode = onDisableCalculationMode,
+                                    limits = limits,
+                                    splitInput = input,
+                                    currencyCode = currencyCode,
+                                )
+                            }
+                        }
+                    } else {
+                        CategoryToolbar(
+                            tags = tags,
+                            currentComment = currentComment,
+                            stage = EditStage.EDIT_SPENT,
+                            onCommentUpdate = onCommentUpdate,
+                            currentNote = currentNote,
+                            onNoteUpdate = onNoteUpdate,
+                            extraNoteEnabled = extraNoteEnabled,
+                            onDeleteTag = onDeleteTag,
+                            onEditingChanged = onCategoryEditingChanged,
+                            editorFocusController = editorFocusController,
+                            directCategoryPopupEnabled = directCategoryPopupEnabled,
+                            categoryGridModeEnabled = categoryGridModeEnabled,
+                            isCategoryGridVisible = isCategoryGridVisible,
+                            isCalculation = isCalculation,
+                            onShowCategoryGrid = onShowCategoryGrid,
+                            onHideCategoryGrid = onHideCategoryGrid,
+                            onDisableCalculationMode = onDisableCalculationMode,
+                            limits = limits,
+                            splitInput = input,
+                            currencyCode = currencyCode,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 26.dp)
+                                .let { m ->
+                                    if (tutorialBoxState != null) m.markForTutorial(
+                                        tutorialBoxState,
+                                        index = 3
+                                    ) else m
+                                },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
+private class PocketPicker(
+    val pockets: List<SavingsPocket>,
+    val selectedId: Long?,
+    val onSelect: (Long) -> Unit,
+)
+
+@Composable
+private fun PocketChips(picker: PocketPicker, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+    ) {
+        picker.pockets.forEach { pocket ->
+            PocketTag(
+                label = pocketDisplayName(pocket),
+                selected = pocket.id == picker.selectedId,
+                onClick = { picker.onSelect(pocket.id) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SetAsideToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val description = stringResource(R.string.pockets_set_aside)
+    ToggleButton(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        shapes = ToggleButtonDefaults.shapes(),
+        modifier = Modifier.fillMaxHeight(),
+        colors = ToggleButtonDefaults.toggleButtonColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+            checkedContainerColor = MaterialTheme.colorScheme.tertiary,
+            contentColor = MaterialTheme.colorScheme.tertiary,
+            checkedContentColor = MaterialTheme.colorScheme.onTertiary,
+        ),
+    ) {
+        Icon(imageVector = Icons.Rounded.Savings, contentDescription = description)
+    }
+}
+
 @Composable
 private fun IdleContent(
+    onCreateCategory: suspend (String) -> Boolean = { true },
+    newCategoryTagEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val cursorVisible = remember { mutableStateOf(true) }
@@ -919,25 +1173,47 @@ private fun IdleContent(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.CenterEnd
-    ) {
-        val dashWidth = 4.dp
-        val dashHeight = 96.dp
-        Box(
-            modifier = Modifier
-                .size(width = dashWidth, height = dashHeight)
-                .graphicsLayer {
-                    alpha = if (cursorVisible.value) 1f else 0f
-                }
-                .background(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
-                    shape = CircleShape
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val tagWidth = maxWidth - 48.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                val dashWidth = 4.dp
+                val dashHeight = 96.dp
+                Box(
+                    modifier = Modifier
+                        .size(width = dashWidth, height = dashHeight)
+                        .graphicsLayer {
+                            alpha = if (cursorVisible.value) 1f else 0f
+                        }
+                        .background(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
+                            shape = CircleShape
+                        )
                 )
-        )
+            }
+
+            if (newCategoryTagEnabled) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, bottom = 26.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NewCategoryTag(
+                        onCreateCategory = onCreateCategory,
+                        extendWidth = tagWidth,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -946,6 +1222,7 @@ private fun IdleContent(
 fun EditorPreview_Idle() {
     MinusTheme {
         Editor(
+            onSetCategoryLimit = null,
             uiState = BudgetUiState(
                 budgetSettings = BudgetSettings(
                     totalBudget = BigDecimal("500.00"),
@@ -979,7 +1256,8 @@ fun EditorPreview_Idle() {
             onDismissRecurrentDialog = {},
             onDismissCreditCutoffDialog = {},
             onRecurrentExpenseConfirm = { _, _, _, _ -> },
-            onCreditCutoffConfirm = {}
+            onCreditCutoffConfirm = {},
+            onFinishBudgetEarly = {},
         )
     }
 }
@@ -989,6 +1267,7 @@ fun EditorPreview_Idle() {
 fun EditorPreview_Editing() {
     MinusTheme {
         Editor(
+            onSetCategoryLimit = null,
             uiState = BudgetUiState(
                 budgetSettings = BudgetSettings(
                     totalBudget = BigDecimal("500.00"),
@@ -1008,7 +1287,8 @@ fun EditorPreview_Editing() {
                 ),
                 transactions = emptyList(),
                 numpadInput = "250",
-                isNumpadValid = true
+                isNumpadValid = true,
+                numpadDraftAmount = BigDecimal("250")
             ),
             animState = AnimState.EDITING,
             onFocus = {},
@@ -1022,7 +1302,8 @@ fun EditorPreview_Editing() {
             onDismissRecurrentDialog = {},
             onDismissCreditCutoffDialog = {},
             onRecurrentExpenseConfirm = { _, _, _, _ -> },
-            onCreditCutoffConfirm = {}
+            onCreditCutoffConfirm = {},
+            onFinishBudgetEarly = {},
         )
     }
 }
@@ -1032,6 +1313,7 @@ fun EditorPreview_Editing() {
 private fun EditorPreview_Editing_WithCredit() {
     MinusTheme {
         Editor(
+            onSetCategoryLimit = null,
             uiState = BudgetUiState(
                 budgetSettings = BudgetSettings(
                     totalBudget = BigDecimal("500.00"),
@@ -1052,6 +1334,7 @@ private fun EditorPreview_Editing_WithCredit() {
                 transactions = emptyList(),
                 numpadInput = "250",
                 isNumpadValid = true,
+                numpadDraftAmount = BigDecimal("250"),
                 isCreditEnabled = true,
                 isRecurrentEnabled = true
             ),
@@ -1068,7 +1351,8 @@ private fun EditorPreview_Editing_WithCredit() {
             onDismissRecurrentDialog = {},
             onDismissCreditCutoffDialog = {},
             onRecurrentExpenseConfirm = { _, _, _, _ -> },
-            onCreditCutoffConfirm = {}
+            onCreditCutoffConfirm = {},
+            onFinishBudgetEarly = {},
         )
     }
 }

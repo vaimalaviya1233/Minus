@@ -27,6 +27,16 @@ The Service Provider may use the information you provide to send important infor
 
 For a better experience while using the Application, the Service Provider may require you to provide certain personally identifiable information, including but not limited to serranoie99@gmail.com, +526691659043\. The information the Service Provider requests will be retained and used as described in this privacy policy.
 
+**Notification Access (optional)**
+
+Minus offers an optional feature, off by default, that reminds you to log a charge after another app notifies you about one. If you turn it on, you grant Android's notification access permission and choose which apps Minus may look at.
+
+*   Minus reads the text of notifications only from the apps you select, and ignores every notification from every other app.
+*   All matching happens on your device. Raw notification text is never received, stored, or transmitted by the Service Provider, and it is never written to disk.
+*   If you choose Quick Add, Minus temporarily stores only the extracted amount on your device, so it can prefill the amount field, and clears it once that field has been filled. No other part of the notification is kept.
+*   The only thing Minus keeps is the amount you choose to save, as a transaction in your own local data. Quick Save also records the name of the app the charge came from; Quick Add does not.
+*   You can revoke notification access at any time in your device settings, or turn the feature off inside Minus, and no further notifications will be read.
+
 **Third Party Access**
 
 Only aggregated, anonymized data is periodically transmitted to external services to aid the Service Provider in improving the Application and their service. The Service Provider may share your information with third parties in the ways that are described in this privacy statement.

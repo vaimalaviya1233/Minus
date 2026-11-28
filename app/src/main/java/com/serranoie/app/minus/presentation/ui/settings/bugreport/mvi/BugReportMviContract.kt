@@ -54,10 +54,11 @@ sealed interface BugReportUiIntent {
 	data class FinishStepExit(val stepId: Long) : BugReportUiIntent
 	data class ChangeAdditionalInfo(val value: String) : BugReportUiIntent
 	data class SelectAttachments(val uris: List<Uri>) : BugReportUiIntent
+	data class RemoveAttachment(val uri: Uri) : BugReportUiIntent
 	data object SubmitReport : BugReportUiIntent
 }
 
 sealed interface BugReportUiEffect {
-	data class OpenEmailComposer(val uri: Uri, val fileName: String, val title: String) : BugReportUiEffect
+	data class OpenEmailComposer(val uri: Uri, val fileName: String, val title: String, val body: String) : BugReportUiEffect
 	data class ShowError(val message: String) : BugReportUiEffect
 }

@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Brightness4
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -85,6 +87,9 @@ import com.serranoie.app.minus.presentation.ui.theme.component.PaddedExpandableL
 import com.serranoie.app.minus.presentation.ui.theme.component.PaddedListGroup
 import com.serranoie.app.minus.presentation.ui.theme.component.PaddedListItemPosition
 import com.serranoie.app.minus.presentation.ui.theme.component.SelectablePaddedItem
+import com.serranoie.app.minus.presentation.ui.theme.component.SettingsLeadingIcon
+import com.serranoie.app.minus.presentation.ui.theme.component.SettingsToggleItem
+import com.serranoie.app.minus.presentation.util.haptic.HapticUtil
 import com.serranoie.app.minus.presentation.ui.theme.schemes.getSwatchColors
 
 @Composable
@@ -97,6 +102,7 @@ fun AppearanceOptionsScreen(
     onLanguageChange: (String) -> Unit = {},
     onMaterialYouToggle: () -> Unit,
     onRoundedFontToggle: () -> Unit,
+    onAmoledToggle: () -> Unit,
     onBack: () -> Unit
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
@@ -150,13 +156,35 @@ fun AppearanceOptionsScreen(
                                 }
                             }
 
-                            HorizontalDivider()
-
-                            MaterialYouSection(state.isMaterialYouEnabled, onMaterialYouToggle)
                         }
 
                         ColorSchemeSection(state.currentColorScheme, darkTheme, onColorSchemeChange)
                     }
+                }
+            }
+
+            item {
+                PaddedListGroup {
+                    SettingsToggleItem(
+                        icon = Icons.Default.Palette,
+                        title = stringResource(R.string.settings_material_you_title),
+                        description = stringResource(R.string.settings_material_you_subtitle),
+                        checked = state.isMaterialYouEnabled,
+                        onToggle = onMaterialYouToggle,
+                        position = PaddedListItemPosition.First,
+                        modifier = Modifier.testTag("AppearanceMaterialYouItem"),
+                        expandDescription = false,
+                    )
+                    SettingsToggleItem(
+                        icon = Icons.Default.Contrast,
+                        title = stringResource(R.string.settings_amoled_title),
+                        description = stringResource(R.string.settings_amoled_subtitle),
+                        checked = state.isAmoledEnabled,
+                        onToggle = onAmoledToggle,
+                        position = PaddedListItemPosition.Last,
+                        modifier = Modifier.testTag("AppearanceAmoledItem"),
+                        expandDescription = false,
+                    )
                 }
             }
 
@@ -316,42 +344,6 @@ private fun ContrastSection(
 }
 
 @Composable
-private fun MaterialYouSection(
-    isEnabled: Boolean,
-    onToggle: () -> Unit
-) {
-    Column {
-        Text(
-            stringResource(R.string.settings_material_you_title),
-            style = MaterialTheme.typography.titleSmallEmphasized
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Icon(
-                Icons.Default.Palette,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(24.dp)
-            )
-            Text(
-                stringResource(R.string.settings_material_you_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Switch(
-                checked = isEnabled,
-                onCheckedChange = { onToggle() }
-            )
-        }
-    }
-}
-
-@Composable
 private fun ColorSchemeSection(
     currentColorScheme: AppColorScheme,
     isDark: Boolean,
@@ -402,7 +394,7 @@ private fun ColorSchemeSwatch(
         )
     )
 
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
 
     Box(
         modifier = Modifier
@@ -558,9 +550,17 @@ private fun TypographySection(
                 },
                 modifier = Modifier.weight(1f)
             )
+            val view = LocalView.current
             Switch(
                 checked = isRoundedFontEnabled,
-                onCheckedChange = { onRoundedFontToggle() },
+                onCheckedChange = {
+                    if (isRoundedFontEnabled) {
+                        HapticUtil.performLightHaptic(view)
+                    } else {
+                        HapticUtil.performMediumHaptic(view)
+                    }
+                    onRoundedFontToggle()
+                },
                 enabled = currentTypography != "System"
             )
         }
@@ -573,10 +573,12 @@ private fun LanguageSection(
     onLanguageChange: (String) -> Unit
 ) {
     val languages = listOf(
+        "system" to stringResource(R.string.settings_theme_system),
         "en" to stringResource(R.string.settings_language_en),
         "de" to stringResource(R.string.settings_language_de),
         "el" to stringResource(R.string.settings_language_el),
         "es" to stringResource(R.string.settings_language_es),
+        "fa" to stringResource(R.string.settings_language_fa),
         "fr" to stringResource(R.string.settings_language_fr),
         "hi" to stringResource(R.string.settings_language_hi),
         "it" to stringResource(R.string.settings_language_it),
@@ -590,7 +592,7 @@ private fun LanguageSection(
 
     var isExpanded by remember { mutableStateOf(false) }
     val currentLabel = languages.find { it.first == currentLanguage }?.second
-        ?: stringResource(R.string.settings_language_en)
+        ?: stringResource(R.string.settings_theme_system)
 
     PaddedExpandableList(
         isExpanded = isExpanded,
@@ -598,13 +600,7 @@ private fun LanguageSection(
         headerLabel = stringResource(R.string.settings_language_header),
         containerPosition = if (isExpanded) PaddedListItemPosition.First else PaddedListItemPosition.Single,
         headerSubtitle = stringResource(R.string.settings_language_currently_format, currentLabel),
-        leadingIcon = {
-            Icon(
-                imageVector = Icons.Default.Language,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
+        leadingIcon = { SettingsLeadingIcon(icon = Icons.Default.Language) },
         headerSubtitleContent = {
             Text(
                 text = stringResource(R.string.settings_language_disclaimer),
@@ -650,6 +646,7 @@ private fun AppearanceOptionsScreenPreview() {
             onContrastChange = {},
             onMaterialYouToggle = {},
             onRoundedFontToggle = {},
+            onAmoledToggle = {},
             onBack = {}
         )
     }
@@ -664,13 +661,15 @@ private fun AppearanceOptionsScreenDarkPreview() {
                 currentTheme = "Dark",
                 currentTypography = "Condensed",
                 currentContrast = "High",
-                isMaterialYouEnabled = false
+                isMaterialYouEnabled = false,
+                isAmoledEnabled = true
             ),
             onThemeChange = {},
             onTypographyChange = {},
             onContrastChange = {},
             onMaterialYouToggle = {},
             onRoundedFontToggle = {},
+            onAmoledToggle = {},
             onBack = {}
         )
     }

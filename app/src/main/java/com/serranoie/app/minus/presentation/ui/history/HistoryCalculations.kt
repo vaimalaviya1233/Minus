@@ -1,9 +1,13 @@
 package com.serranoie.app.minus.presentation.ui.history
 
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
 import com.serranoie.app.minus.domain.model.Transaction
+import com.serranoie.app.minus.domain.time.CalendarSystem
 import com.serranoie.app.minus.presentation.ui.theme.component.expense.UpcomingRecurrentItem
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 
 internal fun buildDisplayTransactions(
     transactions: List<Transaction>,
@@ -18,7 +22,6 @@ internal fun splitPeriodTransactions(
     budgetEndDate: LocalDate,
     currentPeriodStartedAtMillis: Long,
     currentPeriodId: Long,
-    previousPeriodId: Long,
 ): Pair<List<Transaction>, List<Transaction>> {
     val sorted = transactions.sortedByDescending { it.date }
     val current = sorted.filter { transaction ->
@@ -36,7 +39,7 @@ internal fun splitPeriodTransactions(
     }
     val past = sorted.filter { transaction ->
         if (currentPeriodId > 0L && transaction.periodId > 0L) {
-            return@filter transaction.periodId == previousPeriodId
+            return@filter transaction.periodId != currentPeriodId
         }
         val txDate = transaction.date?.toLocalDate() ?: return@filter false
         txDate.isBefore(budgetStartDate) || (txDate.isEqual(budgetStartDate) && currentPeriodStartedAtMillis > 0L && transaction.createdAt < currentPeriodStartedAtMillis)
@@ -49,16 +52,19 @@ internal fun buildUpcomingRecurrentItems(
     budgetStartDate: LocalDate,
     budgetEndDate: LocalDate,
     today: LocalDate,
+    paidOccurrences: Set<PaidRecurrentOccurrence> = emptySet(),
 ): Pair<List<UpcomingRecurrentItem>, List<UpcomingRecurrentItem>> {
     val recurrentTransactions = transactions.filter { it.isRecurrent }
 
     val upcomingInPeriod = recurrentTransactions.mapNotNull { transaction ->
         val savedDate = transaction.date?.toLocalDate()
-        val nextDate = calculateNextChargeDate(transaction, today) ?: savedDate?.takeIf { date ->
+        val nextDate = nextUnresolvedChargeDate(transaction, today, paidOccurrences) ?: savedDate?.takeIf { date ->
             date.isAfter(today)
         }
         nextDate?.let { date ->
-            if (!date.isBefore(budgetStartDate) && !date.isAfter(budgetEndDate)) {
+            if (!date.isBefore(budgetStartDate) && !date.isAfter(budgetEndDate) &&
+                !paidOccurrences.contains(PaidRecurrentOccurrence(transaction.id, date))
+            ) {
                 UpcomingRecurrentItem(
                     transaction = transaction,
                     nextChargeDate = date,
@@ -71,7 +77,7 @@ internal fun buildUpcomingRecurrentItems(
     }.distinctBy { it.transaction.id }.sortedBy { it.nextChargeDate }
 
     val futureOutOfPeriod = recurrentTransactions.mapNotNull { transaction ->
-        calculateNextChargeDate(transaction, today)?.let { nextDate ->
+        nextUnresolvedChargeDate(transaction, today, paidOccurrences)?.let { nextDate ->
             if (nextDate.isAfter(budgetEndDate)) {
                 UpcomingRecurrentItem(
                     transaction = transaction,
@@ -94,11 +100,12 @@ internal fun buildGroupedCurrentTransactions(
     budgetStartDate: LocalDate,
     budgetEndDate: LocalDate,
     today: LocalDate,
+    paidOccurrences: Set<PaidRecurrentOccurrence> = emptySet(),
 ): Map<LocalDate?, List<Transaction>> {
     val regularTransactions = currentPeriodTransactions.filterNot { it.isRecurrent }
     val recurrentCharges = displayTransactions.filter { it.isRecurrent && !it.isDeleted }
         .flatMap { transaction ->
-            getRecurringChargesInPeriod(transaction, budgetStartDate, budgetEndDate, today)
+            getRecurringChargesInPeriod(transaction, budgetStartDate, budgetEndDate, today, paidOccurrences)
         }
 
     return groupTransactionsByDate(regularTransactions + recurrentCharges)
@@ -109,7 +116,19 @@ internal fun groupTransactionsByDate(
 ): Map<LocalDate?, List<Transaction>> = transactions.groupBy { it.date?.toLocalDate() }
     .toSortedMap(compareByDescending { it })
 
-internal fun calculateNextChargeDate(transaction: Transaction, today: LocalDate): LocalDate? {
+private fun nextUnresolvedChargeDate(
+    transaction: Transaction,
+    today: LocalDate,
+    paidOccurrences: Set<PaidRecurrentOccurrence>,
+): LocalDate? = generateSequence(calculateNextChargeDate(transaction, today)) {
+    calculateNextChargeDate(transaction, it)
+}.firstOrNull { !paidOccurrences.contains(PaidRecurrentOccurrence(transaction.id, it)) }
+
+internal fun calculateNextChargeDate(
+    transaction: Transaction,
+    today: LocalDate,
+    calendar: CalendarSystem = CalendarSystem.current(),
+): LocalDate? {
     if (!transaction.isRecurrent) {
         return null
     }
@@ -123,6 +142,8 @@ internal fun calculateNextChargeDate(transaction: Transaction, today: LocalDate)
     }
 
     return when (frequency) {
+        RecurrentFrequency.ONCE -> startDate.takeIf { it.isAfter(today) }
+
         RecurrentFrequency.WEEKLY -> {
             var nextDate = startDate
             while (!nextDate.isAfter(today)) {
@@ -140,15 +161,11 @@ internal fun calculateNextChargeDate(transaction: Transaction, today: LocalDate)
         }
 
         RecurrentFrequency.MONTHLY -> {
-            val billingDay = transaction.subscriptionDay ?: startDate.dayOfMonth
-            var nextDate = today.withDayOfMonth(billingDay.coerceAtMost(today.lengthOfMonth()))
+            val billingDay = transaction.subscriptionDay ?: calendar.dayOfMonth(startDate)
+            var nextDate = calendar.withDayOfMonth(today, billingDay)
 
-            if (today.dayOfMonth >= billingDay) {
-                nextDate = nextDate.plusMonths(1)
-                val maxDay = nextDate.lengthOfMonth()
-                if (billingDay > maxDay) {
-                    nextDate = nextDate.withDayOfMonth(maxDay)
-                }
+            if (!nextDate.isAfter(today)) {
+                nextDate = calendar.withDayOfMonth(calendar.plusMonths(nextDate, 1), billingDay)
             }
 
             if (endDate != null && nextDate.isAfter(endDate)) null else nextDate
@@ -161,6 +178,9 @@ internal fun getRecurringChargesInPeriod(
     periodStart: LocalDate,
     periodEnd: LocalDate,
     today: LocalDate,
+    paidOccurrences: Set<PaidRecurrentOccurrence> = emptySet(),
+    billedThrough: LocalDateTime? = null,
+    calendar: CalendarSystem = CalendarSystem.current(),
 ): List<Transaction> {
     val frequency = transaction.recurrentFrequency ?: return emptyList()
     val originalDateTime = transaction.date ?: return emptyList()
@@ -172,9 +192,15 @@ internal fun getRecurringChargesInPeriod(
     var chargeDate = startDate
 
     while (!chargeDate.isAfter(subscriptionEnd)) {
-        if (!chargeDate.isBefore(periodStart) && !chargeDate.isAfter(periodEnd) && !chargeDate.isAfter(
-                today
-            )
+        val chargedAt = chargeDate.atTime(originalTime)
+        val hasBeenCharged = if (billedThrough != null) {
+            !chargedAt.isAfter(billedThrough)
+        } else {
+            !chargeDate.isAfter(today)
+        }
+        if (!chargeDate.isBefore(periodStart) && !chargeDate.isAfter(periodEnd) &&
+            hasBeenCharged &&
+            !paidOccurrences.contains(PaidRecurrentOccurrence(transaction.id, chargeDate))
         ) {
             virtualTransactions.add(
                 transaction.copy(
@@ -186,16 +212,57 @@ internal fun getRecurringChargesInPeriod(
         }
 
         chargeDate = when (frequency) {
+            RecurrentFrequency.ONCE -> LocalDate.MAX
             RecurrentFrequency.WEEKLY -> chargeDate.plusWeeks(1)
             RecurrentFrequency.BIWEEKLY -> chargeDate.plusWeeks(2)
             RecurrentFrequency.MONTHLY -> {
-                val billingDay = transaction.subscriptionDay ?: startDate.dayOfMonth
-                val nextMonth = chargeDate.plusMonths(1)
-                val maxDay = nextMonth.lengthOfMonth()
-                nextMonth.withDayOfMonth(billingDay.coerceAtMost(maxDay))
+                val billingDay = transaction.subscriptionDay ?: calendar.dayOfMonth(startDate)
+                calendar.withDayOfMonth(calendar.plusMonths(chargeDate, 1), billingDay)
             }
         }
     }
 
     return virtualTransactions
+}
+
+internal fun splitRecurringAndOneTime(
+    allTransactions: List<Transaction>,
+    filteredTransactions: List<Transaction>,
+    periodStart: LocalDate,
+    periodEnd: LocalDate,
+    today: LocalDate,
+    paidOccurrences: Set<PaidRecurrentOccurrence> = emptySet(),
+    billedThrough: LocalDateTime? = null,
+    calendar: CalendarSystem = CalendarSystem.current(),
+): Triple<List<Transaction>, List<Transaction>, List<Transaction>> {
+    val oneTimeSpends =
+        filteredTransactions.filterNot { it.isDeleted }.filterNot { it.isRecurrent }
+
+    val paidRecurringInPeriod =
+        filteredTransactions.filterNot { it.isDeleted }.filter { it.isRecurrent }
+
+    val recurringParents = (paidRecurringInPeriod + allTransactions.filterNot { it.isDeleted }
+        .filter { it.isRecurrent }).distinctBy { it.id }
+
+    val paidCharges = recurringParents.flatMap { parent ->
+        getRecurringChargesInPeriod(
+            parent, periodStart, periodEnd, today, paidOccurrences, billedThrough, calendar,
+        )
+    }
+
+    val upcomingCharges = recurringParents.mapNotNull { parent ->
+        val date = calculateNextChargeDate(parent, today) ?: parent.date?.toLocalDate()
+            ?.takeIf { it.isAfter(today) } ?: return@mapNotNull null
+
+        if (date.isBefore(periodStart) || date.isAfter(periodEnd)) {
+            return@mapNotNull null
+        }
+        val chargeId = parent.id * 1_000_000L + date.toEpochDay()
+        parent.copy(
+            date = date.atTime(parent.date?.toLocalTime() ?: LocalTime.MIDNIGHT),
+            id = chargeId,
+        )
+    }
+
+    return Triple(paidCharges, upcomingCharges, oneTimeSpends)
 }

@@ -1,7 +1,7 @@
 package com.serranoie.app.minus.presentation.ui.home
 
 import android.os.Build
-import androidx.annotation.RequiresApi
+import android.widget.Toast
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,10 +12,15 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.domain.model.BudgetPeriod
+import com.serranoie.app.minus.domain.shortcut.LauncherShortcut
 import com.serranoie.app.minus.presentation.ui.budget.BudgetViewModel
+import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetEditorIntent
 import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetNumpadIntent
+import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetSystemIntent
 import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetTransactionIntent
 import com.serranoie.app.minus.presentation.ui.changelog.ChangelogGate
+import com.serranoie.app.minus.presentation.ui.editor.receipt.rememberReceiptScanner
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.formula.BudgetFormulaHost
 import com.serranoie.app.minus.presentation.ui.tutorial.TutorialBox
 import com.serranoie.app.minus.presentation.ui.tutorial.TutorialTooltip
 import com.serranoie.app.minus.presentation.ui.tutorial.rememberTutorialBoxState
@@ -23,13 +28,14 @@ import logcat.logcat
 
 private const val TAG = "ISAAC:MainScreen"
 
-@RequiresApi(Build.VERSION_CODES.P)
 @Composable
 fun MainScreen(
     onNavigateToAnalytics: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     openWalletOnStart: Boolean = false,
     onRequestNotificationPermission: () -> Unit = {},
+    pendingShortcut: LauncherShortcut? = null,
+    onShortcutHandled: () -> Unit = {},
     budgetViewModel: BudgetViewModel = hiltViewModel(),
     mainScreenViewModel: MainScreenViewModel = hiltViewModel(),
 ) {
@@ -40,15 +46,38 @@ fun MainScreen(
     val tutorialStage = mainScreenState.tutorialStage
     val tutorialBoxCompleted = mainScreenState.tutorialBoxCompleted
 
+    val receiptScanner = rememberReceiptScanner(
+        onScanned = { scan ->
+            budgetViewModel.processIntent(
+                BudgetEditorIntent.ReceiptScanned(
+                    amount = scan.total.toPlainString(),
+                    merchant = scan.merchant,
+                ),
+            )
+        },
+        onFailed = {
+            Toast.makeText(context, R.string.receipt_scan_failed, Toast.LENGTH_SHORT).show()
+        },
+    )
+
     val effectiveSelectedPeriod =
         mainScreenState.selectedViewPeriod ?: budgetUiState.budgetSettings?.period
         ?: BudgetPeriod.DAILY
 
-    logcat(TAG) { "MainScreen composed (openWalletOnStart=$openWalletOnStart, effectivePeriod=$effectiveSelectedPeriod)" }
-
     LaunchedEffect(Unit) {
-        logcat(TAG) { "Triggering onRequestNotificationPermission from MainScreen LaunchedEffect" }
         onRequestNotificationPermission()
+    }
+
+    LaunchedEffect(pendingShortcut) {
+        when (val shortcut = pendingShortcut) {
+            null -> return@LaunchedEffect
+            LauncherShortcut.ScanReceipt -> receiptScanner.launch()
+            is LauncherShortcut.Category -> budgetViewModel.processIntent(
+                BudgetEditorIntent.CommentUpdated(shortcut.name),
+            )
+            LauncherShortcut.Settings -> onNavigateToSettings()
+        }
+        onShortcutHandled()
     }
 
     LaunchedEffect(openWalletOnStart, mainScreenState.walletSheetOpened) {
@@ -103,20 +132,24 @@ fun MainScreen(
                 context.packageName,
                 0,
             )
-            @Suppress("DEPRECATION") info.longVersionCode.toInt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION") info.versionCode
+            }
         },
     ) {
         TutorialBox(
             showTutorial = showNumpadTutorial,
             onTutorialCompleted = {
-                logcat(TAG) { "TutorialBox completed → persisting tutorialBoxCompleted=true" }
+                logcat(TAG) { "First-launch tutorial completed" }
                 mainScreenViewModel.processIntent(
                     MainScreenUiIntent.SetTutorialBoxCompleted(true),
                     tutorialStage,
                 )
             },
             onTutorialReopened = {
-                logcat(TAG) { "TutorialBox reopened (gated target became measurable) → persisting tutorialBoxCompleted=false" }
+                logcat(TAG) { "First-launch tutorial reopened: a gated target became measurable" }
                 mainScreenViewModel.processIntent(
                     MainScreenUiIntent.SetTutorialBoxCompleted(false),
                     tutorialStage,
@@ -165,47 +198,56 @@ fun MainScreen(
                 }
             },
         ) {
-            MainScreenContent(
-                mainScreenState = mainScreenState,
-                budgetUiState = budgetUiState,
-                actions =
-                    MainScreenActions(
-                        onProcessIntent = { intent ->
-                            when (intent) {
-                                is MainScreenUiIntent.ProcessBudgetTransactionIntent -> {
-                                    budgetViewModel.processIntent(intent.intent)
-                                }
+            BudgetFormulaHost {
+                MainScreenContent(
+                    mainScreenState = mainScreenState,
+                    budgetUiState = budgetUiState,
+                    actions =
+                        MainScreenActions(
+                            onProcessIntent = { intent ->
+                                when (intent) {
+                                    is MainScreenUiIntent.ProcessBudgetTransactionIntent -> {
+                                        budgetViewModel.processIntent(intent.intent)
+                                    }
 
-                                is MainScreenUiIntent.ProcessBudgetEditorIntent -> {
-                                    budgetViewModel.processIntent(intent.intent)
-                                }
+                                    is MainScreenUiIntent.ProcessBudgetEditorIntent -> {
+                                        budgetViewModel.processIntent(intent.intent)
+                                    }
 
-                                is MainScreenUiIntent.ProcessBudgetNumpadIntent -> {
-                                    budgetViewModel.processIntent(intent.intent)
-                                }
+                                    is MainScreenUiIntent.ProcessBudgetNumpadIntent -> {
+                                        budgetViewModel.processIntent(intent.intent)
+                                    }
 
-                                else -> {
-                                    mainScreenViewModel.processIntent(intent, tutorialStage)
+                                    else -> {
+                                        mainScreenViewModel.processIntent(intent, tutorialStage)
+                                    }
                                 }
-                            }
-                        },
-                        onAdvanceTutorial = { expected ->
-                            mainScreenViewModel.processIntent(
-                                MainScreenUiIntent.AdvanceTutorial(expected),
-                                tutorialStage
-                            )
-                        },
-                        onNavigateToAnalytics = onNavigateToAnalytics,
-                        onNavigateToSettings = onNavigateToSettings,
-                        onPeriodSelected = { period ->
-                            mainScreenViewModel.processIntent(
-                                MainScreenUiIntent.SetSelectedPeriod(period), tutorialStage
-                            )
-                        },
-                    ),
-                openWalletOnStart = openWalletOnStart,
-                tutorialBoxState = tutorialBoxState,
-            )
+                            },
+                            onAdvanceTutorial = { expected ->
+                                mainScreenViewModel.processIntent(
+                                    MainScreenUiIntent.AdvanceTutorial(expected),
+                                    tutorialStage
+                                )
+                            },
+                            onNavigateToAnalytics = onNavigateToAnalytics,
+                            onNavigateToSettings = onNavigateToSettings,
+                            onUnresolvedSurplusBannerClick = budgetViewModel::onUnresolvedSurplusBannerClicked,
+                            onLeftoverChoice = budgetViewModel::onLeftoverChoice,
+                            onCreateCategory = budgetViewModel::createCategory,
+                            receiptScanner = receiptScanner,
+                            onRetryBudgetLoad = {
+                                budgetViewModel.processIntent(BudgetSystemIntent.RetryLoad)
+                            },
+                            onPeriodSelected = { period ->
+                                mainScreenViewModel.processIntent(
+                                    MainScreenUiIntent.SetSelectedPeriod(period), tutorialStage
+                                )
+                            },
+                        ),
+                    openWalletOnStart = openWalletOnStart,
+                    tutorialBoxState = tutorialBoxState,
+                )
+            }
         }
     }
 }

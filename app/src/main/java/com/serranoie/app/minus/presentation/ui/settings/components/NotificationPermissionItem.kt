@@ -8,7 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.presentation.ui.theme.component.CustomPaddedListItem
 import com.serranoie.app.minus.presentation.ui.theme.component.PaddedListItemPosition
+import com.serranoie.app.minus.presentation.ui.theme.component.SettingsLeadingIcon
 
 @Composable
 fun NotificationPermissionItem(
@@ -36,14 +37,9 @@ fun NotificationPermissionItem(
             null
         },
     ) {
-        Icon(
-            imageVector = if (granted) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
-            contentDescription = null,
-            tint = if (granted) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.error
-            }
+        SettingsLeadingIcon(
+            icon = if (granted) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
+            tint = if (granted) null else MaterialTheme.colorScheme.error,
         )
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -72,7 +68,7 @@ fun NotificationPermissionItem(
         }
         if (!granted) {
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurface,
             )

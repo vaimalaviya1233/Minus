@@ -1,5 +1,8 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.serranoie.app.minus.presentation.ui.editor.category
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -10,12 +13,15 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,7 +40,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.rounded.Sell
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,8 +64,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -64,12 +75,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import com.serranoie.app.minus.R
+import com.serranoie.app.minus.domain.calculator.lastCategoryQuery
+import com.serranoie.app.minus.domain.calculator.pickSuggestion
+import com.serranoie.app.minus.domain.calculator.previewSplit
+import com.serranoie.app.minus.domain.calculator.removeCategoryAt
+import com.serranoie.app.minus.domain.calculator.singlePlus
+import com.serranoie.app.minus.domain.calculator.splitCategories
 import com.serranoie.app.minus.presentation.LocalWindowInsets
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
 import com.serranoie.app.minus.presentation.ui.theme.bodyMediumCondensed
+import com.serranoie.app.minus.presentation.util.haptic.HapticUtil.performStrongHaptic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -93,10 +113,22 @@ fun EditableCategoryTag(
     onHideCategoryGrid: () -> Unit = {},
     onDisableCalculationMode: () -> Unit = {},
     startInEditMode: Boolean = false,
+    limits: CategoryLimitsUi? = null,
+    splitInput: String = "",
+    currencyCode: String = "USD",
 ) {
+    var limitTarget by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     val localDensity = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val context = LocalContext.current
+    val categoryPrefs = remember(context) {
+        context.getSharedPreferences("editable_category_tag_prefs", Context.MODE_PRIVATE)
+    }
+    var sortAlphabetically by remember {
+        mutableStateOf(categoryPrefs.getBoolean("sort_alphabetically", false))
+    }
 
     var isEdit by remember { mutableStateOf(startInEditMode) }
     var value by remember(currentComment) {
@@ -129,6 +161,13 @@ fun EditableCategoryTag(
         focusManager.clearFocus()
     }
 
+    val labelFadeSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val labelSlideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+    val labelSizeSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
+    val placeholderLabel = stringResource(
+        if (isCategoryGridVisible) R.string.add_new_category_action
+        else R.string.add_new_category
+    )
 
     ExposedDropdownMenuBox(expanded = isShowSuggestions, onExpandedChange = {}) {
         Surface(
@@ -143,6 +182,7 @@ fun EditableCategoryTag(
                         Modifier
                     } else {
                         Modifier.clickable {
+                            performStrongHaptic(view)
                             if (categoryGridModeEnabled) {
                                 // First: ensure calc mode is off so the grid has full height.
                                 if (isCalculation) {
@@ -206,25 +246,54 @@ fun EditableCategoryTag(
                 }
 
                 AnimatedContent(
-                    label = "openCloseTaggingEditor", targetState = isEdit, transitionSpec = {
-                        (fadeIn(
-                            tween(durationMillis = 250)
-                        ) togetherWith fadeOut(
-                            tween(durationMillis = 250)
-                        )).using(
-                            SizeTransform(clip = false)
-                        )
-                    }) { targetIsEdit ->
-                    if (this.transition.currentState == this.transition.targetState && targetIsEdit) {
+                    label = "openCloseTaggingEditor",
+                    targetState = if (isEdit) null else value.text,
+                    transitionSpec = {
+                        val transform = if (initialState != null && targetState != null) {
+                            fadeIn(labelFadeSpec) +
+                                slideInHorizontally(labelSlideSpec) { -it / 3 } togetherWith
+                                fadeOut(labelFadeSpec) +
+                                slideOutHorizontally(labelSlideSpec) { it / 3 }
+                        } else {
+                            fadeIn(tween(durationMillis = 250)) togetherWith
+                                fadeOut(tween(durationMillis = 250))
+                        }
+                        transform.using(SizeTransform(clip = false) { _, _ -> labelSizeSpec })
+                    }) { targetLabel ->
+                    if (this.transition.currentState == this.transition.targetState && targetLabel == null) {
                         renderPopup = true
                     }
 
-                    if (targetIsEdit) {
+                    val splitPreview = remember(targetLabel, splitInput, tags) {
+                        if (targetLabel == null || targetLabel.trim() in tags) {
+                            emptyList()
+                        } else {
+                            previewSplit(splitInput, targetLabel)
+                        }
+                    }
+                    if (targetLabel == null) {
                         CommentEditor(
                             value = value,
-                            onChange = { value = it },
-                            onApply = { close() })
-                    } else if (!onlyIcon || value.text.isNotEmpty()) {
+                            onChange = { changed ->
+                                val cleaned = singlePlus(changed.text)
+                                value = if (cleaned == changed.text) {
+                                    changed
+                                } else {
+                                    TextFieldValue(cleaned, TextRange(cleaned.length))
+                                }
+                            },
+                            onApply = { close() },
+                            visualTransformation = rememberCategoryHighlight(tags),
+                            highlightTags = tags,
+                        )
+                    } else if (splitPreview.isNotEmpty()) {
+                        SplitCategoryPills(
+                            preview = splitPreview,
+                            currencyCode = currencyCode,
+                            showErrors = splitInput.isNotBlank(),
+                            onRemove = { index -> onCommentUpdate(removeCategoryAt(targetLabel, index)) },
+                        )
+                    } else if (!onlyIcon || targetLabel.isNotEmpty()) {
                         Text(
                             modifier = Modifier
                                 .padding(
@@ -232,12 +301,7 @@ fun EditableCategoryTag(
                                 )
                                 .heightIn(min = 28.dp)
                                 .wrapContentHeight(align = Alignment.CenterVertically),
-                            text = value.text.ifEmpty {
-                                stringResource(
-                                    if (isCategoryGridVisible) R.string.add_new_category_action
-                                    else R.string.add_new_category
-                                )
-                            },
+                            text = targetLabel.ifEmpty { placeholderLabel },
                             style = MaterialTheme.typography.bodyMediumCondensed,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -248,11 +312,22 @@ fun EditableCategoryTag(
         }
 
         val trimmedValue = value.text.trim()
-        val filteredItems = if (trimmedValue.isBlank()) {
-            if (directCategoryPopupEnabled) tags else emptyList()
-        } else {
-            tags.filter { tag ->
-                tag.contains(trimmedValue, ignoreCase = true) && tag != trimmedValue
+        val filteredItems = remember(trimmedValue, tags, directCategoryPopupEnabled, sortAlphabetically) {
+            val query = lastCategoryQuery(trimmedValue)
+            val picked = splitCategories(trimmedValue.substringBeforeLast('+', ""))
+            val baseFiltered = if (trimmedValue.isBlank()) {
+                if (directCategoryPopupEnabled) tags else emptyList()
+            } else if (query.isEmpty()) {
+                emptyList()
+            } else {
+                tags.filter { tag ->
+                    tag.contains(query, ignoreCase = true) && tag != query && tag !in picked
+                }
+            }
+            if (sortAlphabetically) {
+                baseFiltered.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            } else {
+                baseFiltered
             }
         }
 
@@ -312,25 +387,66 @@ fun EditableCategoryTag(
                                         }
                                     }, shape = RoundedCornerShape(16.dp)
                             ) {
-                                LazyColumn(
-                                    userScrollEnabled = true,
-                                    contentPadding = PaddingValues(vertical = 8.dp),
-                                ) {
-                                    filteredItems.forEach { item ->
-                                        itemSuggest(
-                                            name = item,
+                                Column {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                                    ) {
+                                        IconButton(
                                             onClick = {
                                                 dismissEvent.value = true
-                                                value = TextFieldValue(
-                                                    item,
-                                                    TextRange(item.length),
-                                                )
+                                                val newSort = !sortAlphabetically
+                                                sortAlphabetically = newSort
+                                                categoryPrefs.edit()
+                                                    .putBoolean("sort_alphabetically", newSort)
+                                                    .apply()
                                             },
-                                            onDelete = {
-                                                dismissEvent.value = true
-                                                onDeleteTag(item)
-                                            }
-                                        )
+                                            modifier = Modifier
+                                                .align(Alignment.CenterEnd)
+                                                .size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SortByAlpha,
+                                                contentDescription = stringResource(R.string.sort_alphabetically),
+                                                tint = if (sortAlphabetically) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    LazyColumn(
+                                        userScrollEnabled = true,
+                                        contentPadding = PaddingValues(bottom = 8.dp),
+                                    ) {
+                                        filteredItems.forEach { item ->
+                                            itemSuggest(
+                                                name = item,
+                                                limits = limits,
+                                                onSetLimit = limits?.let {
+                                                    {
+                                                        dismissEvent.value = true
+                                                        limitTarget = item
+                                                    }
+                                                },
+                                                onClick = {
+                                                    dismissEvent.value = true
+                                                    val completed = pickSuggestion(value.text, item, splitInput)
+                                                    value = TextFieldValue(
+                                                        completed,
+                                                        TextRange(completed.length),
+                                                    )
+                                                },
+                                                onDelete = {
+                                                    dismissEvent.value = true
+                                                    onDeleteTag(item)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -347,12 +463,26 @@ fun EditableCategoryTag(
 
         }
     }
+
+    limitTarget?.let { target ->
+        CategoryLimitDialog(
+            categoryName = target,
+            current = limits?.statuses?.get(target)?.limit,
+            onDismiss = { limitTarget = null },
+            onSave = { amount, unit ->
+                limits?.onSetLimit?.invoke(target, amount, unit)
+                limitTarget = null
+            },
+        )
+    }
 }
 
 fun LazyListScope.itemSuggest(
     name: String,
     onClick: () -> Unit,
     onDelete: () -> Unit,
+    limits: CategoryLimitsUi? = null,
+    onSetLimit: (() -> Unit)? = null,
 ) {
     item(name) {
         var showDelete by remember { mutableStateOf(false) }
@@ -375,12 +505,38 @@ fun LazyListScope.itemSuggest(
                 .heightIn(42.dp)
                 .padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         ) {
-            Text(
-                text = name,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-                modifier = Modifier.weight(1f)
-            )
+            val status = limits?.statuses?.get(name)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                )
+                if (status != null) {
+                    CategoryLimitBar(
+                        status = status,
+                        currencyCode = limits.currencyCode,
+                        pendingAmount = limits.pendingAmount,
+                        modifier = Modifier.padding(top = 4.dp, end = 8.dp),
+                    )
+                }
+            }
+
+            if (showDelete && onSetLimit != null) {
+                IconButton(
+                    onClick = {
+                        onSetLimit()
+                        showDelete = false
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = stringResource(R.string.category_limit_set),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
 
             if (showDelete) {
                 IconButton(
@@ -395,7 +551,7 @@ fun LazyListScope.itemSuggest(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Delete",
+                        contentDescription = stringResource(R.string.delete),
                         modifier = Modifier.size(16.dp),
                     )
                 }

@@ -3,14 +3,25 @@ package com.serranoie.app.minus.presentation.ui.budget
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.serranoie.app.minus.BuildConfig
 import com.serranoie.app.minus.R
 import com.serranoie.app.minus.data.repository.BudgetRepository
+import com.serranoie.app.minus.data.repository.SettingsRepository
+import com.serranoie.app.minus.domain.calculator.categoryLimitStatuses
+import com.serranoie.app.minus.domain.calculator.rankCategoriesForEntry
+import com.serranoie.app.minus.domain.model.UserSettings
 import com.serranoie.app.minus.domain.model.BudgetSettings
 import com.serranoie.app.minus.domain.model.Category
+import com.serranoie.app.minus.domain.model.CategoryLimit
 import com.serranoie.app.minus.domain.model.CreditCard
+import com.serranoie.app.minus.domain.model.LeftoverChoice
+import com.serranoie.app.minus.domain.model.PaidRecurrentOccurrence
 import com.serranoie.app.minus.domain.model.RecurrentFrequency
+import com.serranoie.app.minus.domain.model.RemainingBudgetStrategy
 import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.domain.model.calculatePaymentDueDate
+import com.serranoie.app.minus.domain.notification.PENDING_QUICK_ADD_AMOUNT_KEY_NAME
+import com.serranoie.app.minus.domain.time.MidnightTransitionManager
 import com.serranoie.app.minus.domain.usecase.ClearEarlyFinishStateUseCase
 import com.serranoie.app.minus.domain.usecase.FinishBudgetEarlyUseCase
 import com.serranoie.app.minus.domain.usecase.GetCurrentPeriodIdUseCase
@@ -39,9 +50,14 @@ import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetNumpadInt
 import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetSystemIntent
 import com.serranoie.app.minus.presentation.ui.budget.mvi.intent.BudgetTransactionIntent
 import com.serranoie.app.minus.presentation.ui.editor.AnimState
+import com.serranoie.app.minus.presentation.util.ErrorLogRecorder
+import com.serranoie.app.minus.presentation.util.font.format.localizedFormatter
 import com.serranoie.app.minus.presentation.util.font.format.symbolOnlyCurrencyFormat
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import androidx.datastore.core.CorruptionException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,24 +66,49 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+import kotlinx.serialization.SerializationException
 import logcat.asLog
 import logcat.logcat
+import com.serranoie.app.minus.domain.model.SavingsPocket
+import com.serranoie.app.minus.domain.calculator.PENDING_SET_ASIDE_KEY_NAME
+import com.serranoie.app.minus.domain.calculator.decodePendingSetAside
+import com.serranoie.app.minus.domain.calculator.pocketEntry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import java.math.BigDecimal
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
+import java.time.LocalDateTime
+import java.time.temporal.WeekFields
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 private const val TAG = "BudgetViewModel - ISAAC"
+private const val SET_ASIDE_CONFIRMATION_MILLIS = 3_000L
+
+private data class SetAsideState(
+    val enabled: Boolean = false,
+    val pocketId: Long? = null,
+    val confirmation: String? = null,
+) {
+    fun selectedPocket(pockets: List<SavingsPocket>): SavingsPocket? =
+        if (pocketId == null) pockets.singleOrNull() else pockets.firstOrNull { it.id == pocketId }
+}
 
 @HiltViewModel
 class BudgetViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val budgetRepository: BudgetRepository,
+    private val settingsRepository: SettingsRepository,
     private val notificationHelper: NotificationHelper,
     private val notificationScheduler: NotificationScheduler,
     private val transactionHandler: BudgetTransactionHandler,
@@ -82,6 +123,8 @@ class BudgetViewModel @Inject constructor(
     private val finishBudgetEarlyUseCase: FinishBudgetEarlyUseCase,
     private val clearEarlyFinishStateUseCase: ClearEarlyFinishStateUseCase,
     private val markOnboardingCompletedUseCase: MarkOnboardingCompletedUseCase,
+    private val midnightTransitionManager: MidnightTransitionManager,
+    private val errorLogRecorder: ErrorLogRecorder,
 ) : ViewModel() {
 
     private val numpadController = NumpadController(budgetExpressionEvaluator)
@@ -93,6 +136,7 @@ class BudgetViewModel @Inject constructor(
             delegate = transactionHandler,
             resolveActivePeriodId = ::resolveActivePeriodId,
         ),
+        context = context,
     )
 
     private val periodActionsController = PeriodActionsController(NoopPeriodActions)
@@ -102,7 +146,15 @@ class BudgetViewModel @Inject constructor(
 
     private val _pendingPeriodBoundaryOverride = MutableStateFlow<Pair<Long, Long>?>(null)
 
-    val uiState: StateFlow<BudgetUiState> = combine(
+    private val retryLoad = MutableStateFlow(0)
+
+    private val setAside = MutableStateFlow(SetAsideState())
+
+    private val setAsideSaving = AtomicBoolean(false)
+
+    private var lastGoodState = BudgetUiState.INITIAL
+
+    private fun observeBudgetUiState(): Flow<BudgetUiState> = combine(
         budgetRepository.getBudgetSettings(),
         budgetRepository.getTransactions(),
         buildPeriodBoundaryFlow(),
@@ -112,7 +164,12 @@ class BudgetViewModel @Inject constructor(
         numpadController.isCalculation,
         numpadController.dragProgress,
         editorStateController.state,
-        budgetRepository.getActiveCategories()
+        budgetRepository.getActiveCategories(),
+        budgetRepository.getPaidRecurrentOccurrences(),
+        midnightTransitionManager.pendingRollover,
+        settingsRepository.observeSettings(),
+        budgetRepository.getSavingsPockets(),
+        setAside,
     ) { params ->
         val settings = params[0] as BudgetSettings?
         val transactions = params[1] as List<Transaction>
@@ -124,6 +181,15 @@ class BudgetViewModel @Inject constructor(
         val dragProgress = params[7] as Float
         val editorState = params[8] as EditorLocalState
         val categories = params[9] as List<Category>
+        @Suppress("UNCHECKED_CAST")
+        val paidOccurrences = params[10] as Set<PaidRecurrentOccurrence>
+        @Suppress("UNCHECKED_CAST")
+        val pendingRolloverPair = params[11] as Pair<BigDecimal, RemainingBudgetStrategy?>
+        val (pendingSurplusAmount, pendingSurplusStrategy) = pendingRolloverPair
+        val userSettings = params[12] as UserSettings
+        @Suppress("UNCHECKED_CAST")
+        val pockets = params[13] as List<SavingsPocket>
+        val setAsideState = params[14] as SetAsideState
 
         val settingsWithRollover = settings?.copy(
             rollOverLimit = if (rolloverAmount > BigDecimal.ZERO) rolloverAmount else null,
@@ -137,7 +203,11 @@ class BudgetViewModel @Inject constructor(
                 currentPeriodId = currentPeriodId,
                 currentPeriodStartedAtMillis = currentPeriodStartedAtMillis,
             )
-            budgetStateCalculator.calculateBudgetState(s, periodTransactions, LocalDate.now())
+            budgetStateCalculator.calculateBudgetState(
+                s, periodTransactions, LocalDate.now(), paidOccurrences, transactions,
+                reserveUpcomingCharges = userSettings.reserveUpcomingChargesEnabled,
+                leftoverChoices = userSettings.leftoverChoices,
+            )
         }
 
         val creditOwed = transactions.filter { it.isCredit && !it.isDeleted && !it.isCreditPaid }.sumOf { it.amount }
@@ -156,7 +226,23 @@ class BudgetViewModel @Inject constructor(
             editMode = editorState.editMode,
             animState = if (numpadInput.isNotEmpty()) AnimState.EDITING else AnimState.IDLE,
             currentComment = editorState.currentComment,
-            tags = categories.map { it.name },
+            currentNote = editorState.currentNote,
+            categoryLimits = settingsWithRollover?.let { s ->
+                categoryLimitStatuses(
+                    categories = categories,
+                    transactions = transactions,
+                    periodStart = s.startDate,
+                    periodEnd = s.getPeriodEndDate(),
+                    today = LocalDate.now(),
+                    firstDayOfWeek = WeekFields.of(Locale.getDefault()).firstDayOfWeek,
+                )
+            } ?: emptyMap(),
+            tags = rankCategoriesForEntry(
+                categories = categories.map { it.name },
+                history = transactions,
+                amount = numpadInput.toBigDecimalOrNull(),
+                now = LocalDateTime.now(),
+            ),
             isFirstLaunch = settings == null,
             isRecurrentEnabled = editorState.isRecurrentEnabled,
             isCreditEnabled = editorState.isCreditEnabled,
@@ -173,17 +259,30 @@ class BudgetViewModel @Inject constructor(
             pendingExpensesForNextPeriod = queuedTransactions,
             creditOwed = creditOwed,
             debtAdjustedBalance = debtAdjustedBalance,
-            calculationPreview = calculateCalculationPreview(numpadInput, settings?.currencyCode ?: "USD")
+            calculationPreview = setAsideState.confirmation
+                ?: calculateCalculationPreview(numpadInput, settings?.currencyCode ?: "USD"),
+            numpadDraftAmount = parseNumpadDraftAmount(numpadInput),
+            hasUnresolvedRolloverSurplus = pendingSurplusAmount > BigDecimal.ZERO && pendingSurplusStrategy == null,
+            unresolvedSurplusAmount = pendingSurplusAmount.takeIf {
+                it > BigDecimal.ZERO && pendingSurplusStrategy == null
+            },
+            lastLeftoverChoice = userSettings.leftoverChoices.maxByOrNull { it.key }?.value,
+            selectedViewPeriod = userSettings.budgetSplitViewPeriod,
+            pockets = pockets,
+            isSetAsideEnabled = setAsideState.enabled && pockets.isNotEmpty(),
+            selectedPocketId = setAsideState.selectedPocket(pockets)?.id,
         )
-    }.catch { error ->
-        logcat(TAG) { "Error in uiState pipeline: ${error.asLog()}" }
-        emit(
-            BudgetUiState(
-                isLoading = false,
-                error = error.message ?: "Unknown error",
-                isFirstLaunch = true
-            )
-        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<BudgetUiState> = retryLoad.flatMapLatest {
+        observeBudgetUiState()
+            .onEach { lastGoodState = it }
+            .catch { error ->
+                errorLogRecorder.record("BudgetViewModel.uiState", error)
+                logcat(TAG) { "Error in uiState pipeline: ${error.asLog()}" }
+                emit(lastGoodState.copy(isLoading = false, error = error.toBudgetUiError()))
+            }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -192,9 +291,28 @@ class BudgetViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            uiState.collect { baseState ->
+            uiState.filter { it.error == null }.collect { baseState ->
                 budgetWidgetUpdater.update(baseState)
             }
+        }
+        viewModelScope.launch {
+            settingsRepository.observeString(PENDING_SET_ASIDE_KEY_NAME)
+                .filter { !it.isNullOrBlank() }
+                .collect { raw ->
+                    decodePendingSetAside(raw.orEmpty())?.let { (pocketId, amount) ->
+                        numpadController.setInput(amount)
+                        setAside.value = SetAsideState(enabled = true, pocketId = pocketId)
+                    }
+                    settingsRepository.setString(PENDING_SET_ASIDE_KEY_NAME, "")
+                }
+        }
+        viewModelScope.launch {
+            settingsRepository.observeString(PENDING_QUICK_ADD_AMOUNT_KEY_NAME)
+                .filter { !it.isNullOrBlank() }
+                .collect { amount ->
+                    numpadController.setInput(amount.orEmpty())
+                    settingsRepository.setString(PENDING_QUICK_ADD_AMOUNT_KEY_NAME, "")
+                }
         }
     }
 
@@ -268,6 +386,17 @@ class BudgetViewModel @Inject constructor(
         }
     }
 
+    fun onUnresolvedSurplusBannerClicked() {
+        viewModelScope.launch { midnightTransitionManager.reopenUnresolvedSurplusDialog() }
+    }
+
+    fun onLeftoverChoice(choice: LeftoverChoice) {
+        val periodStart = uiState.value.budgetSettings?.startDate ?: return
+        viewModelScope.launch {
+            settingsRepository.setLeftoverChoice(LocalDate.now(), choice, keepFrom = periodStart)
+        }
+    }
+
     fun clearEarlyFinishState() {
         for (action in periodActionsController.clearEarlyFinishState()) {
             if (action is PeriodAction.ClearEarlyFinish) {
@@ -299,11 +428,27 @@ class BudgetViewModel @Inject constructor(
             }
 
             try {
+                val isDebug = BuildConfig.DEBUG_FEATURES
+                val recurrentTemplate = budgetRepository.getTransactions().first()
+                    .firstOrNull { it.isRecurrent && !it.isDeleted && it.recurrentFrequency != null }
                 notificationHelper.showRecurrentExpenseNotification(
-                    amount = "50.00",
-                    comment = "Test expense",
-                    currency = currency
+                    amount = recurrentTemplate?.amount?.toPlainString() ?: "50.00",
+                    comment = recurrentTemplate?.comment ?: "Test expense",
+                    currency = currency,
+                    frequency = recurrentTemplate?.recurrentFrequency ?: RecurrentFrequency.MONTHLY,
+                    transactionId = if (isDebug) recurrentTemplate?.let { it.sourceTransactionId ?: it.id } else null,
+                    occurrenceDate = if (isDebug) recurrentTemplate?.let { LocalDate.now() } else null,
                 )
+                if (recurrentTemplate != null) {
+                    notificationHelper.showUpcomingSubscriptionNotification(
+                        amount = recurrentTemplate.amount.toPlainString(),
+                        comment = recurrentTemplate.comment,
+                        daysUntil = NotificationScheduler.UPCOMING_REMINDER_LEAD_DAYS,
+                        currency = currency,
+                        transactionId = if (isDebug) (recurrentTemplate.sourceTransactionId ?: recurrentTemplate.id) else null,
+                        occurrenceDate = if (isDebug) LocalDate.now().plusDays(NotificationScheduler.UPCOMING_REMINDER_LEAD_DAYS) else null,
+                    )
+                }
             } catch (e: Exception) {
                 logcat(TAG) { e.asLog() }
             }
@@ -314,10 +459,10 @@ class BudgetViewModel @Inject constructor(
                     val today = LocalDate.now()
                     val card = CreditCard(cutoffDay = cutoffDay)
                     val dueDate = calculatePaymentDueDate(card, today)
-                    val formatter = DateTimeFormatter.ofPattern("dd MMM", Locale.getDefault())
+                    val formatter = localizedFormatter("dd MMM", Locale.getDefault())
                     notificationHelper.showCreditCutoffNotification(
                         totalAmount = "123.45",
-                        dueDateText = dueDate.format(formatter),
+                        dueDateText = dueDate.let(formatter),
                         currency = currency
                     )
                 }
@@ -359,6 +504,7 @@ class BudgetViewModel @Inject constructor(
             intent = controllerIntent,
             currentIsCalculation = uiState.value.isCalculation,
         )
+        if (numpadController.input.value.isEmpty()) setAside.update { it.copy(enabled = false) }
 
         if (intent is BudgetNumpadIntent.ApplyTapped) handleApply()
         if (intent is BudgetNumpadIntent.TriggerTestNotifications) triggerTestNotifications()
@@ -403,10 +549,18 @@ class BudgetViewModel @Inject constructor(
                 hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
             )
 
-            is BudgetEditorIntent.SetRecurrentEnabled -> editorStateController.process(
-                EditorIntent.SetRecurrentEnabled(intent.enabled),
+            is BudgetEditorIntent.NoteUpdated -> editorStateController.process(
+                EditorIntent.NoteUpdated(intent.note),
                 hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
             )
+
+            is BudgetEditorIntent.SetRecurrentEnabled -> {
+                if (intent.enabled) setAside.update { it.copy(enabled = false) }
+                editorStateController.process(
+                    EditorIntent.SetRecurrentEnabled(intent.enabled),
+                    hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
+                )
+            }
 
             is BudgetEditorIntent.SetCreditEnabled -> editorStateController.process(
                 EditorIntent.SetCreditEnabled(intent.enabled),
@@ -428,8 +582,12 @@ class BudgetViewModel @Inject constructor(
                 hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
             )
 
+            is BudgetEditorIntent.SetSetAsideEnabled -> handleSetAsideToggle(intent.enabled)
+            is BudgetEditorIntent.PocketSelected -> setAside.update { it.copy(pocketId = intent.pocketId) }
             is BudgetEditorIntent.UpdateSettings -> handleUpdateSettings(intent.settings)
             is BudgetEditorIntent.DeleteTag -> handleDeleteTag(intent.tag)
+            is BudgetEditorIntent.SetCategoryLimit -> handleSetCategoryLimit(intent)
+            is BudgetEditorIntent.CreateCategory -> handleCreateCategory(intent.name)
             is BudgetEditorIntent.RecurrentExpenseApplied -> handleRecurrentExpenseApply(
                 intent.frequency,
                 intent.endDate,
@@ -439,7 +597,17 @@ class BudgetViewModel @Inject constructor(
 
             is BudgetEditorIntent.CreditCutoffDayConfirmed -> handleCreditCutoffDayConfirmed(intent.cutoffDay)
             is BudgetEditorIntent.FinishBudgetEarly -> handleFinishBudgetEarly()
+            is BudgetEditorIntent.ReceiptScanned -> handleReceiptScanned(intent.amount, intent.merchant)
         }
+    }
+
+    private fun handleReceiptScanned(amount: String, merchant: String?) {
+        numpadController.setInput(amount)
+        if (merchant.isNullOrBlank()) return
+        editorStateController.process(
+            EditorIntent.NoteUpdated(merchant),
+            hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
+        )
     }
 
     private fun handleSystemIntent(intent: BudgetSystemIntent) {
@@ -454,17 +622,88 @@ class BudgetViewModel @Inject constructor(
                 EditorIntent.SetLockDraggable(intent.locked),
                 hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
             )
+
+            BudgetSystemIntent.RetryLoad -> retryLoad.update { it + 1 }
+        }
+    }
+
+    private fun handleSetAsideToggle(enabled: Boolean) {
+        setAside.update { it.copy(enabled = enabled, confirmation = null) }
+        if (enabled) {
+            editorStateController.process(
+                EditorIntent.SetRecurrentEnabled(false),
+                hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
+            )
+        }
+    }
+
+    private suspend fun applySetAside() {
+        val amount = numpadController.input.value.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+        if (amount == null) {
+            _effects.emit(BudgetUiEffect.ShowMessage(context.getString(R.string.pockets_set_aside_single_amount)))
+            return
+        }
+        val pocket = setAside.value.selectedPocket(budgetRepository.getSavingsPockets().first())
+        if (pocket == null) {
+            _effects.emit(BudgetUiEffect.ShowMessage(context.getString(R.string.pockets_set_aside_pick)))
+            return
+        }
+        val name = pocket.name.ifBlank { context.getString(R.string.pockets_goal_name) }
+        val saved = try {
+            budgetRepository.addPocketDeposit(
+                pocketEntry(
+                    pocket = pocket,
+                    amount = amount,
+                    withdraw = false,
+                    periodId = resolveActivePeriodId(),
+                    date = LocalDateTime.now(),
+                    label = name,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorLogRecorder.record("BudgetViewModel.applySetAside", e)
+            false
+        }
+        if (!saved) {
+            _effects.emit(BudgetUiEffect.ShowMessage(context.getString(R.string.pockets_action_failed)))
+            return
+        }
+        val currencyCode = uiState.value.budgetSettings?.currencyCode ?: "USD"
+        val confirmation = context.getString(
+            R.string.pockets_saved_to,
+            symbolOnlyCurrencyFormat(currencyCode).format(amount),
+            name,
+        )
+        setAside.value = SetAsideState(confirmation = confirmation)
+        applyTransactionActions(listOf(TransactionAction.ClearInput))
+        viewModelScope.launch {
+            delay(SET_ASIDE_CONFIRMATION_MILLIS)
+            setAside.update { if (it.confirmation == confirmation) it.copy(confirmation = null) else it }
         }
     }
 
     private fun handleApply() {
         viewModelScope.launch {
+            if (setAsideSaving.get()) return@launch
+            if (setAside.value.enabled) {
+                if (!setAsideSaving.compareAndSet(false, true)) return@launch
+                try {
+                    applySetAside()
+                } finally {
+                    setAsideSaving.set(false)
+                }
+                return@launch
+            }
+            val extraNoteEnabled = settingsRepository.observeSettings().first().extraNoteEnabled
             val actions = transactionActionsController.apply(
                 input = numpadController.input.value,
                 isCalculation = numpadController.isCalculation.value,
                 isRecurrentEnabled = uiState.value.isRecurrentEnabled,
                 isCreditEnabled = uiState.value.isCreditEnabled,
                 comment = uiState.value.currentComment,
+                note = if (extraNoteEnabled) uiState.value.currentNote else "",
                 budgetSettings = uiState.value.budgetSettings,
                 resolveActivePeriodId = ::resolveActivePeriodId,
             )
@@ -539,6 +778,27 @@ class BudgetViewModel @Inject constructor(
         viewModelScope.launch { budgetRepository.hideCategory(tag) }
     }
 
+    private fun handleSetCategoryLimit(intent: BudgetEditorIntent.SetCategoryLimit) {
+        val limit = intent.amount?.takeIf { it.signum() > 0 }?.let { CategoryLimit(it, intent.unit) }
+        viewModelScope.launch { budgetRepository.setCategoryLimit(intent.name, limit) }
+    }
+
+    suspend fun createCategory(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return false
+        return try {
+            budgetRepository.createCategory(trimmed)
+            true
+        } catch (e: Exception) {
+            logcat(TAG) { "Failed to create category $trimmed: ${e.asLog()}" }
+            false
+        }
+    }
+
+    private fun handleCreateCategory(name: String) {
+        viewModelScope.launch { createCategory(name) }
+    }
+
     private suspend fun applyTransactionActions(actions: List<TransactionAction>) {
         var needClear = false
         for (action in actions) {
@@ -574,11 +834,11 @@ class BudgetViewModel @Inject constructor(
                 }
 
                 TransactionAction.DeleteFailed -> {
-                    _effects.emit(BudgetUiEffect.ShowMessage("Could not delete transaction"))
+                    _effects.emit(BudgetUiEffect.ShowMessage(context.getString(R.string.history_snackbar_delete_transaction_failed)))
                 }
 
                 TransactionAction.RestoreFailed -> {
-                    _effects.emit(BudgetUiEffect.ShowMessage("Could not restore transaction"))
+                    _effects.emit(BudgetUiEffect.ShowMessage(context.getString(R.string.history_snackbar_restore_transaction_failed)))
                 }
             }
         }
@@ -590,6 +850,10 @@ class BudgetViewModel @Inject constructor(
             )
             editorStateController.process(
                 EditorIntent.CommentUpdated(""),
+                hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
+            )
+            editorStateController.process(
+                EditorIntent.NoteUpdated(""),
                 hasCreditCardCutoffDay = uiState.value.budgetSettings?.creditCardCutoffDay != null,
             )
             editorStateController.process(
@@ -654,6 +918,12 @@ class BudgetViewModel @Inject constructor(
         }
     }
 
+    private fun parseNumpadDraftAmount(input: String): BigDecimal? {
+        val evaluated = budgetExpressionEvaluator.evaluate(input) ?: return null
+        val magnitude = evaluated.toBigDecimalOrNull()?.abs()?.takeIf { it.signum() != 0 } ?: return null
+        return if (input.startsWith("+")) magnitude.negate() else magnitude
+    }
+
     private fun validateNumpadInput(input: String): Boolean {
         if (input.isEmpty()) return false
         if (input == ".") return false
@@ -676,6 +946,7 @@ private class TransactionHandlerImpl(
         isRecurrentEnabled: Boolean,
         isCreditEnabled: Boolean,
         comment: String,
+        note: String,
         budgetSettings: BudgetSettings?,
         resolveActivePeriodId: suspend () -> Long,
     ): ApplyTransactionResult = delegate.applyTransaction(
@@ -684,6 +955,7 @@ private class TransactionHandlerImpl(
         isRecurrentEnabled = isRecurrentEnabled,
         isCreditEnabled = isCreditEnabled,
         comment = comment,
+        note = note,
         budgetSettings = budgetSettings,
         resolveActivePeriodId = this.resolveActivePeriodId,
     )
@@ -708,17 +980,23 @@ private class TransactionHandlerImpl(
         fallbackComment = fallbackComment,
     )
 
-    override suspend fun delete(transaction: Transaction): kotlin.Result<Unit> =
+    override suspend fun delete(transaction: Transaction): Result<Unit> =
         delegate.deleteTransaction(transaction)
 
-    override suspend fun restore(transaction: Transaction): kotlin.Result<Unit> =
+    override suspend fun restore(transaction: Transaction): Result<Unit> =
         delegate.restoreTransaction(transaction)
 
-    override suspend fun edit(transaction: Transaction) {
+    override suspend fun edit(transaction: Transaction): Result<Unit> =
         delegate.editTransaction(transaction)
-    }
 }
 
 private object NoopPeriodActions : PeriodActions {
     override suspend fun noop() = Unit
+}
+
+private fun Throwable.toBudgetUiError(): BudgetUiState.Error = when (this) {
+    is NumberFormatException,
+    is SerializationException,
+    is CorruptionException -> BudgetUiState.Error.CorruptData
+    else -> BudgetUiState.Error.LoadFailed
 }

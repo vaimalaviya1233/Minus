@@ -11,6 +11,12 @@ import com.serranoie.app.minus.domain.model.Transaction
 import com.serranoie.app.minus.presentation.ui.analytics.AnalyticsState
 import com.serranoie.app.minus.presentation.ui.analytics.GraphGranularity
 import com.serranoie.app.minus.presentation.ui.theme.MinusTheme
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.graphs.BUDGET_GRAPH_DAY_LABEL_TAG
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.graphs.BUDGET_GRAPH_DAY_NEXT_TAG
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.graphs.BUDGET_GRAPH_NEXT_PAGE_TAG
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.graphs.BUDGET_GRAPH_WINDOW_LABEL_TAG
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.graphs.BudgetGraph
+import com.serranoie.app.minus.presentation.ui.theme.component.budget.graphs.budgetGraphGranularityToggleTag
 import org.junit.Rule
 import org.junit.Test
 import java.math.BigDecimal
@@ -55,7 +61,8 @@ class BudgetGraphUiTest {
                         finishPeriodDate = fixedDate(2026, 8, 31),
                         currencyCode = "USD",
                         budgetSettingsForDisplay = sampleSettings(start, end),
-                        spends = sampleSpends()
+                        spends = sampleSpends(),
+                        isLoading = false,
                     ),
                     onGranularityChanged = { selectedGranularity = it }
                 )
@@ -75,17 +82,18 @@ class BudgetGraphUiTest {
     @Test
     fun navigationArrows_visible_whenMultipleWindows() {
         val start = LocalDate.of(2026, 8, 1)
-        val end = LocalDate.of(2026, 8, 10)
+        val end = LocalDate.of(2026, 11, 10)
         composeTestRule.setContent {
             MinusTheme {
                 BudgetGraph(
                     state = AnalyticsState(
-                        graphGranularity = GraphGranularity.DAYS, // 1 day steps
+                        graphGranularity = GraphGranularity.WEEK,
                         startPeriodDate = fixedDate(2026, 8, 1),
-                        finishPeriodDate = fixedDate(2026, 8, 10), // 10 days > 7 day window
+                        finishPeriodDate = fixedDate(2026, 11, 10),
                         currencyCode = "USD",
                         budgetSettingsForDisplay = sampleSettings(start, end),
-                        spends = sampleSpends()
+                        spends = sampleSpends(),
+                        isLoading = false,
                     ),
                     onGranularityChanged = {}
                 )
@@ -97,6 +105,31 @@ class BudgetGraphUiTest {
     }
 
     @Test
+    fun dayNavigation_visible_whenInDaysGranularity() {
+        val start = LocalDate.of(2026, 8, 1)
+        val end = LocalDate.of(2026, 8, 10)
+        composeTestRule.setContent {
+            MinusTheme {
+                BudgetGraph(
+                    state = AnalyticsState(
+                        graphGranularity = GraphGranularity.DAYS,
+                        startPeriodDate = fixedDate(2026, 8, 1),
+                        finishPeriodDate = fixedDate(2026, 8, 10),
+                        currencyCode = "USD",
+                        budgetSettingsForDisplay = sampleSettings(start, end),
+                        spends = sampleSpends(),
+                        isLoading = false,
+                    ),
+                    onGranularityChanged = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag(BUDGET_GRAPH_DAY_NEXT_TAG).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(BUDGET_GRAPH_DAY_LABEL_TAG).assertIsDisplayed()
+    }
+
+    @Test
     fun navigationArrows_hidden_whenSingleWindow() {
         composeTestRule.setContent {
             MinusTheme {
@@ -105,7 +138,8 @@ class BudgetGraphUiTest {
                         graphGranularity = GraphGranularity.TOTAL,
                         startPeriodDate = fixedDate(2026, 8, 1),
                         finishPeriodDate = fixedDate(2026, 8, 5),
-                        currencyCode = "USD"
+                        currencyCode = "USD",
+                        isLoading = false,
                     ),
                     onGranularityChanged = {}
                 )
